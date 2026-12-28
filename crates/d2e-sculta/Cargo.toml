@@ -3,7 +3,7 @@ name = "d2e-sculta"
 version.workspace = true
 edition.workspace = true
 description = "Synchronous Rust adapter for the Sculta CLI geometry kernel (iteration-1 spike)"
-license-file.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

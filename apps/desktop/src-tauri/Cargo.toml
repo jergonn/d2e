@@ -3,7 +3,7 @@ name = "d2e-desktop"
 version.workspace = true
 edition.workspace = true
 description = "Tauri 2 desktop host for 3D2Everything (Phase 0)"
-license-file.workspace = true
+license.workspace = true
 publish = false
 
 [lib]

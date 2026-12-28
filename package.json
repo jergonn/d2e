@@ -2,7 +2,7 @@
   "name": "3d2everything",
   "version": "0.1.0",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "description": "3D2Everything desktop workbench (Phase 0 skeleton)",
   "repository": {
     "type": "git",

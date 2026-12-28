@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/jergonn/d2e/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jergonn/d2e/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/jergonn/d2e/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/jergonn/d2e?display_name=tag&sort=semver"></a>
-  <a href="LICENSE"><img alt="许可证：MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg"></a>
+  <a href="LICENSE"><img alt="许可证：Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
   <a href="https://github.com/jergonn/dsh-d2e-plugin"><img alt="DSH 插件" src="https://img.shields.io/badge/DSH%20plugin-dsh--d2e--plugin-4c6ef5"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white">
@@ -229,9 +229,9 @@ apps/desktop/src-tauri/resources/  随应用附带的 Sculta 可执行文件和�
 
 ## 许可证与第三方声明
 
-[![许可证：MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-orange.svg)](LICENSE)
+[![许可证：Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-3D2Everything 自己的源代码基于 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 发布，© 2026 jergonn。这是**源码可用（source-available）**许可，不是 OSI 认可的开源许可。它向除 Anthropic, PBC 及其关联方以外的所有人提供 MIT 式授权，并保留针对这些排除方的文本与数据挖掘权利。许可文本改编自 [The Shop 的 MITNC-1.0](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE)。
+3D2Everything 自己的源代码基于 [Apache License, Version 2.0](LICENSE) 发布，© 2026 jergonn。你可以按照该许可的条款使用、修改和再分发。
 
 Sculta 是单独随附的程序，基于 GPL-3.0-or-later。未经修改的可执行文件及声明位于 [apps/desktop/src-tauri/resources](apps/desktop/src-tauri/resources)。它的许可证和声明不会被 d2e 自己的许可证替代。
 

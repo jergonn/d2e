@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/jergonn/d2e/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jergonn/d2e/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/jergonn/d2e/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/jergonn/d2e?display_name=tag&sort=semver"></a>
-  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
   <a href="https://github.com/jergonn/dsh-d2e-plugin"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH%20plugin-dsh--d2e--plugin-4c6ef5"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white">
@@ -229,9 +229,9 @@ The executable DSH bridge is not part of this repository; it is maintained at [j
 
 ## License and third-party notices
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-orange.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-3D2Everything's own source code is released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), © 2026 jergonn. This is a **source-available** license, not an OSI-approved open-source license. It grants MIT-style permissions to everyone except Anthropic, PBC and its affiliates, and reserves text-and-data-mining rights against them. License text adapted from [The Shop's MITNC-1.0](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE).
+3D2Everything's own source code is released under the [Apache License, Version 2.0](LICENSE), © 2026 jergonn. You may use, modify and redistribute it under the terms of that license.
 
 Sculta is a separate bundled program licensed under GPL-3.0-or-later. The unmodified bundled executable and its notices are in [apps/desktop/src-tauri/resources](apps/desktop/src-tauri/resources). Its license and notice are not replaced by d2e's license.
 

@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { describeBackendError, pickProjectsRoot } from "../lib/backend";
 import type { ProjectTemplate } from "../lib/types";
 import {
   AlertIcon,
@@ -20,7 +21,7 @@ import {
 } from "./icons";
 
 interface NewProjectDialogProps {
-  /** Projects root reported by the backend snapshot. Display only. */
+  /** Current projects root reported by the backend snapshot. */
   projectsRoot: string;
   /** True while any workbench operation is in flight. */
   busy: boolean;
@@ -39,6 +40,7 @@ interface NewProjectDialogProps {
     name: string,
     template: ProjectTemplate,
     openExample: boolean,
+    projectsRoot: string,
   ) => Promise<boolean>;
 }
 
@@ -94,6 +96,8 @@ const MAIN_DESC_ID = "new-project-main-desc";
 const NAME_INPUT_ID = "new-project-name";
 const NAME_ERROR_ID = "new-project-name-error";
 const LOCATION_INPUT_ID = "new-project-location";
+const LOCATION_HELP_ID = "new-project-location-help";
+const LOCATION_ERROR_ID = "new-project-location-error";
 const PATH_PREVIEW_ID = "new-project-path-preview";
 const SEARCH_INPUT_ID = "new-project-template-search";
 const ERROR_ID = "new-project-error";
@@ -103,9 +107,9 @@ function templateButtonId(id: ProjectTemplate): string {
 }
 
 /**
- * Display path prefix for the project folder. d2e projects always live under
- * the fixed projects root; this only formats the preview and never touches
- * the filesystem. The separator style follows the root the backend reported.
+ * Display path prefix for the project folder. This only formats the preview
+ * and never touches the filesystem. The separator style follows the root the
+ * user selected (or the backend reported).
  */
 function displayPathPrefix(root: string): string {
   const trimmed = root.trim();
@@ -123,7 +127,8 @@ function displayPathPrefix(root: string): string {
 /**
  * IDE-style New Project dialog: searchable template list on the left, project
  * details on the right, footer actions. Creation is owned by App; this
- * component only validates the name and reports the chosen template.
+ * component validates the name and location and reports the chosen template
+ * and projects root.
  */
 export default function NewProjectDialog({
   projectsRoot,
@@ -138,15 +143,19 @@ export default function NewProjectDialog({
   const [selectedTemplateId, setSelectedTemplateId] =
     useState<ProjectTemplate>("empty");
   const [name, setName] = useState("");
+  const [location, setLocation] = useState(projectsRoot.trim());
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [openExample, setOpenExample] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const locationRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
 
-  const disabled = busy || creating;
+  const disabled = busy || creating || browsing;
 
   // The focus trap and key handlers are installed once; refs keep them
   // reading the latest props without re-running focus restoration.
@@ -244,9 +253,13 @@ export default function NewProjectDialog({
   }, []);
 
   const trimmedName = name.trim();
-  const hasProjectsRoot = projectsRoot.trim() !== "";
-  const pathPrefix = displayPathPrefix(projectsRoot);
-  const locationDisplay = hasProjectsRoot ? projectsRoot : "（未提供项目根目录）";
+  const trimmedLocation = location.trim();
+  const hasProjectsRoot = trimmedLocation !== "";
+  const pathPrefix = displayPathPrefix(trimmedLocation);
+  const locationDisplay = hasProjectsRoot ? trimmedLocation : "（尚未选择项目位置）";
+  const locationChanged =
+    trimmedLocation.replace(/[\\/]+$/, "").toLowerCase() !==
+    projectsRoot.trim().replace(/[\\/]+$/, "").toLowerCase();
   const previewTitle = hasProjectsRoot
     ? `${pathPrefix}${trimmedName !== "" ? trimmedName : "项目名称"}`
     : undefined;
@@ -254,6 +267,10 @@ export default function NewProjectDialog({
     [localError !== null ? NAME_ERROR_ID : null, error !== null ? ERROR_ID : null]
       .filter((value): value is string => value !== null)
       .join(" ") || undefined;
+  const locationDescribedBy =
+    [PATH_PREVIEW_ID, LOCATION_HELP_ID, locationError !== null ? LOCATION_ERROR_ID : null]
+      .filter((value): value is string => value !== null)
+      .join(" ");
 
   const selectTemplate = (id: ProjectTemplate) => {
     setSelectedTemplateId(id);
@@ -265,6 +282,28 @@ export default function NewProjectDialog({
   const clearSearch = () => {
     setQuery("");
     window.requestAnimationFrame(() => searchRef.current?.focus());
+  };
+
+  const handleBrowse = async () => {
+    if (disabled) {
+      return;
+    }
+    setBrowsing(true);
+    setLocationError(null);
+    if (error !== null) {
+      onDismissError();
+    }
+    try {
+      const picked = await pickProjectsRoot(trimmedLocation || projectsRoot.trim());
+      if (picked !== null) {
+        setLocation(picked);
+        window.requestAnimationFrame(() => locationRef.current?.focus());
+      }
+    } catch (browseError) {
+      setLocationError(describeBackendError(browseError));
+    } finally {
+      setBrowsing(false);
+    }
   };
 
   const handleTemplateKeyDown = (
@@ -310,13 +349,20 @@ export default function NewProjectDialog({
       nameRef.current?.focus();
       return;
     }
+    if (trimmedLocation === "") {
+      setLocationError("请选择或输入项目位置。");
+      locationRef.current?.focus();
+      return;
+    }
     setLocalError(null);
+    setLocationError(null);
     submitLockRef.current = true;
     try {
       await onCreate(
         trimmed,
         selectedTemplateId,
         selectedTemplateId === "sampleAssembly" && openExample,
+        trimmedLocation,
       );
     } finally {
       submitLockRef.current = false;
@@ -529,20 +575,44 @@ export default function NewProjectDialog({
 
               <div className="new-project-field">
                 <label className="new-project-label" htmlFor={LOCATION_INPUT_ID}>
-                  位置
+                  保存位置
                 </label>
                 <div className="new-project-location">
                   <FolderIcon className="new-project-location-icon" aria-hidden="true" />
                   <input
+                    ref={locationRef}
                     id={LOCATION_INPUT_ID}
                     className="new-project-input new-project-location-input"
                     type="text"
-                    value={locationDisplay}
-                    readOnly
+                    value={location}
+                    placeholder="选择或输入项目根目录的绝对路径"
+                    autoComplete="off"
+                    spellCheck={false}
                     disabled={disabled}
-                    title={hasProjectsRoot ? locationDisplay : undefined}
-                    aria-describedby={PATH_PREVIEW_ID}
+                    aria-invalid={locationError !== null ? true : undefined}
+                    aria-describedby={locationDescribedBy}
+                    title={locationDisplay}
+                    onChange={(event) => {
+                      setLocation(event.target.value);
+                      if (locationError !== null) {
+                        setLocationError(null);
+                      }
+                      if (error !== null) {
+                        onDismissError();
+                      }
+                    }}
                   />
+                  <button
+                    type="button"
+                    className="secondary-button new-project-browse"
+                    disabled={disabled}
+                    onClick={() => {
+                      void handleBrowse();
+                    }}
+                  >
+                    {browsing ? <span className="mini-spinner" aria-hidden="true" /> : null}
+                    {browsing ? "选择中…" : "浏览…"}
+                  </button>
                 </div>
                 <p className="new-project-path" id={PATH_PREVIEW_ID}>
                   <span className="new-project-path-label">项目将创建在：</span>
@@ -555,6 +625,15 @@ export default function NewProjectDialog({
                     )}
                   </code>
                 </p>
+                <p className="new-project-location-help" id={LOCATION_HELP_ID}>
+                  该文件夹作为项目根目录。选择其他位置后，项目列表会切换到那里；原位置的文件不会被移动或删除。
+                </p>
+                {locationError !== null ? (
+                  <p id={LOCATION_ERROR_ID} className="new-project-field-error" role="alert">
+                    <AlertIcon aria-hidden="true" />
+                    <span>{locationError}</span>
+                  </p>
+                ) : null}
               </div>
 
               <div className="new-project-summary">
@@ -613,7 +692,13 @@ export default function NewProjectDialog({
 
           <footer className="new-project-footer">
             <span className="new-project-footer-hint" aria-live="polite">
-              {creating ? "正在创建项目，请稍候…" : "项目将保存在本机项目根目录"}
+              {creating
+                ? "正在创建项目，请稍候…"
+                : !hasProjectsRoot
+                  ? "请选择项目位置"
+                  : locationChanged
+                    ? "创建后将切换到所选项目位置"
+                    : "项目将保存在当前项目根目录"}
             </span>
             <div className="new-project-footer-actions">
               <button

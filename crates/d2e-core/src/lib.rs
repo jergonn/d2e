@@ -436,6 +436,17 @@ impl Default for CoreState {
 }
 
 impl CoreState {
+    /// An empty state used only while opening a projects root that has no
+    /// project yet. The caller creates the first project immediately; normal
+    /// workspaces always contain at least one project.
+    pub(crate) fn empty() -> Self {
+        Self {
+            projects: Vec::new(),
+            active_project_id: String::new(),
+            next_ids: HashMap::new(),
+        }
+    }
+
     /// Build the example workspace: the `遥控车底盘` project with designed and
     /// reference-hardware placeholders plus one assembly whose chassis is
     /// fixed and whose battery tray is face-coincident with the chassis top.

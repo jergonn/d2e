@@ -7,19 +7,39 @@ is no database and no central project registry.
 ## Root and identity
 
 - Default projects root: the OS Documents directory joined with
-  `3D2Everything` (`D2E_PROJECTS_ROOT` overrides it). The actual root path is
-  exposed to the UI as `AppSnapshot.projectsRoot`.
+  `3D2Everything`. A location selected in the UI is stored in
+  `<app_data_dir>/projects-root.json` and reused on the next launch.
+  `D2E_PROJECTS_ROOT` has the highest priority and overrides both. At startup
+  an unusable saved root falls back to the default with a warning on stderr;
+  an unusable explicit environment override still fails startup.
+- The New Project dialog accepts any absolute folder, either typed or picked
+  with the native folder picker. Creating a project at a different folder
+  switches the active projects root to that folder. The previous root's files
+  and projects are not moved, copied or deleted. The **更改** control next to
+  the explorer's 根目录 switches to another folder that already contains at
+  least one valid project; choosing a folder with no valid project is rejected
+  with guidance to create one there through New Project. The chosen folder is
+  created if it does not exist. Empty and relative paths and paths that are
+  files are rejected. An empty chosen root is not seeded or migrated: only
+  the requested project is created there.
+- The actual active root path is exposed to the UI as
+  `AppSnapshot.projectsRoot`.
 - Each direct child directory containing a valid `project.json` is a project.
 - **Project id = its folder name.** Copying a project into a folder with a new
   name therefore creates a new project id without rewriting team-internal ids.
   The display name comes from `project.json.name`. Project folders are scanned
   in deterministic case-insensitive name order.
 - App-level state that is not project data stays in the app-data directory:
-  `session.json` (`{ version:1, activeProjectId }`), `d2e-automation.json`
-  (loopback API port and per-launch token), and legacy migration backups.
+  `session.json` (`{ version:1, activeProjectId }`), `projects-root.json`
+  (`{ version:1, projectsRoot }`), `d2e-automation.json` (loopback API port
+  and per-launch token), root-scoped undo/redo state under
+  `history/<root-key>/`, and legacy migration backups. Undo/redo checkpoints
+  are scoped per projects root so undoing in one location can never modify
+  another.
   Workbench preferences live in WebView localStorage. Missing/stale session id
-  falls back to the first project; an empty root seeds the standard project.
-  The old `ai-settings.json` provider-key file is no longer used.
+  falls back to the first project; an empty root opened at startup seeds the
+  standard project (a folder chosen only as a new project location is not
+  seeded). The old `ai-settings.json` provider-key file is no longer used.
 
 ## On-disk layout
 
@@ -104,10 +124,14 @@ interface ProjectFileNode {
   includes `children: []` when not a folder.
 - `Project.id` / `activeProjectId` are folder names. `create_project_from_template`
   (`empty` or `sampleAssembly`) creates a new folder, makes it active and
-  returns a snapshot; the New Project dialog calls it. `create_project` remains
-  the empty-project command. `create_part` creates `parts/<safe name>/part.json`;
+  returns a snapshot; the New Project dialog calls it. It also accepts an
+  optional absolute `projectsRoot`; a different value switches the active root
+  as described above. `create_project` remains the empty-project command.
+  `create_part` creates `parts/<safe name>/part.json`;
   `create_assembly` creates `assemblies/<safe name>.assembly.json`; assembly
   commands update the one affected assembly file and, if needed, `project.json`.
+  `set_projects_root` switches to another existing projects root without
+  creating anything; it returns a full snapshot and persists the selection.
 - Startup loads the workspace once; `bootstrap` returns that cached snapshot
   without rescanning. `refresh_workspace` rescans the projects root from disk
   and returns a fresh snapshot; the Explorer refresh control and the
@@ -140,11 +164,16 @@ interface ProjectFileNode {
   node opens/activates its existing editor tab. Other files are shown
   truthfully and are not clickable if they have no editor yet.
 - Show the actual `projectsRoot` path near the explorer header (with tooltip)
-  and a refresh affordance that calls `refresh_workspace`. Project creation
-  uses `NewProjectDialog` (searchable templates, name, read-only projects root,
-  optional open-sample) and `create_project_from_template`; part and assembly
-  creation keep their existing inline controls. After every command use the
-  returned snapshot so the tree is rebuilt from disk.
+  along with a **更改** action that picks another root containing existing
+  projects, and a refresh affordance that calls `refresh_workspace`. Project creation
+  uses `NewProjectDialog` (searchable templates, name, editable absolute
+  location with a native folder picker, live create-path preview, optional
+  open-sample) and `create_project_from_template`; part and assembly creation
+  keep their existing inline controls. The dialog explains that choosing a
+  different location switches the active root and leaves files at the previous
+  location untouched. The native dialog is opened only by a host-owned Tauri
+  command; the webview receives no dialog or filesystem permissions. After
+  every command use the returned snapshot so the tree is rebuilt from disk.
 - The Explorer tree comes from `files`; the frontend does not invent on-disk
   files.
 - Tabs, properties, the assembly panel and settings continue to use the
@@ -152,9 +181,9 @@ interface ProjectFileNode {
 
 ## Out of scope
 
-- Native folder picker / arbitrary projects root selection. The root is the
-  documented default Documents folder; copying project folders there is the
-  portability path for now.
+- Merging projects from several roots into one project list. Only one projects
+  root is active at a time; switching location changes which projects are
+  listed, while old folders remain usable by selecting them again.
 - File watchers, rename/delete/duplicate commands, undo/redo, and automatic
   live reload when an external editor changes a file (manual refresh via
   `refresh_workspace` is available).

@@ -177,9 +177,10 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
-    /// `data_dir` is the directory containing the projects root and the
-    /// `session.json` file; `projects_root` and `session_path` are the paths
-    /// passed to [`crate::Workspace::open`].
+    /// `data_dir` is the application data directory; `projects_root` and
+    /// `session_path` are the paths passed to [`crate::Workspace::open`].
+    /// Checkpoints live in a root-specific subdirectory so switching the
+    /// projects root can never undo changes against a different root.
     pub fn new(
         data_dir: impl AsRef<Path>,
         projects_root: impl AsRef<Path>,
@@ -188,7 +189,9 @@ impl HistoryStore {
         let data_dir = data_dir.as_ref().to_path_buf();
         let projects_root = projects_root.as_ref().to_path_buf();
         let session_path = session_path.as_ref().to_path_buf();
-        let history_dir = data_dir.join(HISTORY_DIR_NAME);
+        let history_root = data_dir.join(HISTORY_DIR_NAME);
+        let history_dir = history_root.join(root_history_key(&projects_root));
+        migrate_legacy_history(&history_root, &history_dir);
         Self {
             data_dir,
             projects_root,
@@ -239,7 +242,7 @@ impl HistoryStore {
     }
 
     /// Persist the complete undo/redo state atomically under
-    /// `<data_dir>/history/state.json`.
+    /// `<data_dir>/history/<root-key>/state.json`.
     pub(crate) fn persist(&self, history: &History) -> Result<(), CoreError> {
         fs::create_dir_all(&self.history_dir).map_err(|error| {
             history_error(
@@ -362,6 +365,40 @@ impl HistoryStore {
         self.load().undo.len()
     }
 
+}
+
+/// Stable directory name for one projects root. The hash makes different
+/// roots independent while the normalization keeps the same root mapped to
+/// the same directory across launches.
+fn root_history_key(root: &Path) -> String {
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    #[allow(unused_mut)]
+    let mut normalized = canonical.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        normalized = normalized.to_lowercase();
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in normalized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("root-{hash:016x}")
+}
+
+/// Older builds stored one history directly under `history/state.json`. Claim
+/// it once for the first root opened after the upgrade, then use root-scoped
+/// directories from then on.
+fn migrate_legacy_history(history_root: &Path, history_dir: &Path) {
+    let marker = history_root.join(".root-scoped");
+    let legacy = history_root.join(HISTORY_STATE_FILE);
+    let target = history_dir.join(HISTORY_STATE_FILE);
+    if marker.exists() || target.exists() || !legacy.is_file() {
+        return;
+    }
+    if fs::create_dir_all(history_dir).is_ok() && fs::copy(&legacy, &target).is_ok() {
+        let _ = fs::write(marker, b"1");
+    }
 }
 
 fn history_error(path: &Path, detail: impl Into<String>) -> CoreError {

@@ -49,12 +49,38 @@ export function createProject(name: string): Promise<AppSnapshot> {
  * Create a project from a built-in template. `empty` keeps the original
  * empty-skeleton behavior; `sampleAssembly` seeds the built-in 遥控车底盘
  * example (five parts, one assembly, one constraint). Returns the new snapshot.
+ * When `projectsRoot` differs from the active root, the backend creates the
+ * project there and switches the active projects root to that location.
  */
 export function createProjectFromTemplate(
   name: string,
   template: ProjectTemplate,
+  projectsRoot?: string,
 ): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("create_project_from_template", { name, template });
+  return invoke<AppSnapshot>("create_project_from_template", {
+    name,
+    template,
+    projectsRoot: projectsRoot ?? null,
+  });
+}
+
+/**
+ * Open the native folder picker for a projects root. Resolves to null when
+ * the user cancels.
+ */
+export function pickProjectsRoot(initialDir?: string): Promise<string | null> {
+  return invoke<string | null>("pick_projects_root", {
+    initialDir: initialDir ?? null,
+  });
+}
+
+/**
+ * Switch to an existing projects root that already contains at least one
+ * valid project. Creating a project in a new folder uses
+ * `createProjectFromTemplate` with a `projectsRoot` instead.
+ */
+export function setProjectsRoot(projectsRoot: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("set_projects_root", { projectsRoot });
 }
 
 /** Ask the Rust core to switch the active project. Returns the new snapshot. */

@@ -21,7 +21,9 @@ import {
   generatePartGeometry,
   getDshStatus,
   loadPartScript,
+  pickProjectsRoot,
   refreshWorkspace,
+  setProjectsRoot,
   setInstanceTransform,
   switchProject,
   undoWorkspace,
@@ -138,6 +140,7 @@ export default function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const creatingProjectRef = useRef(false);
+  const [changingRoot, setChangingRoot] = useState(false);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const [creatingAsset, setCreatingAsset] = useState<AssetKind | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -191,6 +194,7 @@ export default function App() {
 
   const busy =
     creatingProject ||
+    changingRoot ||
     switchingTo !== null ||
     creatingAsset !== null ||
     assemblyBusy ||
@@ -571,6 +575,7 @@ export default function App() {
     name: string,
     template: ProjectTemplate,
     openExample = false,
+    projectsRoot?: string,
   ): Promise<boolean> => {
     if (creatingProjectRef.current || busy) {
       return false;
@@ -587,7 +592,7 @@ export default function App() {
     setRefreshError(null);
     setRefreshNotice(null);
     try {
-      const next = await createProjectFromTemplate(name, template);
+      const next = await createProjectFromTemplate(name, template, projectsRoot);
       setSnapshot(next);
       resetWorkspace();
       if (template === "sampleAssembly" && openExample) {
@@ -611,6 +616,45 @@ export default function App() {
     } finally {
       creatingProjectRef.current = false;
       setCreatingProject(false);
+    }
+  };
+
+  /**
+   * Switch the active projects root to another folder that already contains
+   * at least one valid project. Creating a project in a new location is
+   * handled by handleCreateProject instead.
+   */
+  const handleChangeProjectsRoot = async (): Promise<boolean> => {
+    if (busy || snapshot === null) {
+      return false;
+    }
+    if (scultaBusyRef.current || assemblyBusyRef.current || refreshInFlightRef.current) {
+      setSwitchError("正在处理其他项目操作，请稍候再试。");
+      return false;
+    }
+    setChangingRoot(true);
+    setSwitchError(null);
+    setProjectError(null);
+    setAssetError(null);
+    setRefreshError(null);
+    setRefreshNotice(null);
+    try {
+      const picked = await pickProjectsRoot(snapshot.projectsRoot);
+      if (picked === null) {
+        return false;
+      }
+      const next = await setProjectsRoot(picked);
+      const rootChanged = next.projectsRoot !== snapshot.projectsRoot;
+      setSnapshot(next);
+      if (rootChanged) {
+        resetWorkspace();
+      }
+      return true;
+    } catch (error) {
+      setSwitchError(describeBackendError(error));
+      return false;
+    } finally {
+      setChangingRoot(false);
     }
   };
 
@@ -1271,6 +1315,7 @@ export default function App() {
             <Explorer
               snapshot={snapshot}
               busy={busy}
+              changingRoot={changingRoot}
               refreshing={refreshing}
               switchingTo={switchingTo}
               creatingAsset={creatingAsset}
@@ -1287,6 +1332,7 @@ export default function App() {
                 }
               }}
               onRefresh={handleRefreshWorkspace}
+              onChangeProjectsRoot={handleChangeProjectsRoot}
               onOpenNewProject={() => requestCreate("project")}
               onSwitchProject={handleSwitchProject}
               onCreateAsset={handleCreateAsset}

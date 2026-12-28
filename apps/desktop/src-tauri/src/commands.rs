@@ -5,7 +5,9 @@ use d2e_core::{
 };
 use d2e_plugin_api::RegisteredPlugin;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 /// Process information sourced from Tauri at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -51,6 +53,25 @@ impl AppSnapshot {
             geometries: data.geometries,
             plugins: data.plugins,
         })
+    }
+}
+
+/// Persist the projects root chosen in the workbench. Failure is logged but
+/// never turns an already-created project or completed root switch into an
+/// error; the current session still uses the selected root.
+fn remember_projects_root(app: &AppHandle, root: &Path) {
+    match app.path().app_data_dir() {
+        Ok(data_dir) => {
+            if let Err(error) = crate::projects_root::save(&data_dir, root) {
+                eprintln!(
+                    "3D2Everything: could not persist the selected projects root {}: {error}",
+                    root.display()
+                );
+            }
+        }
+        Err(error) => eprintln!(
+            "3D2Everything: could not resolve the app data directory to persist the projects root: {error}"
+        ),
     }
 }
 
@@ -107,9 +128,61 @@ pub fn create_project_from_template(
     state: State<'_, AppState>,
     name: String,
     template: ProjectTemplate,
+    projects_root: Option<String>,
 ) -> Result<AppSnapshot, ApiError> {
-    state.create_project_from_template(&name, template)?;
+    let changed_root = match projects_root {
+        Some(root) => {
+            state.create_project_from_template_in(&name, template, std::path::Path::new(&root))?
+        }
+        None => {
+            state.create_project_from_template(&name, template)?;
+            None
+        }
+    };
+    if let Some(root) = changed_root {
+        remember_projects_root(&app, &root);
+    }
     AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Switch to another existing projects root (one that already contains at
+/// least one valid project), persist the choice and return the new snapshot.
+#[tauri::command]
+pub fn set_projects_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    projects_root: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.set_projects_root(Path::new(&projects_root))?;
+    if let Ok(root) = state.projects_root() {
+        remember_projects_root(&app, Path::new(&root));
+    }
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Open the native folder picker for the projects root. Returns `None` when
+/// the user cancels. Only this host-owned command can open a dialog; the
+/// webview itself still has no dialog or filesystem permissions.
+#[tauri::command]
+pub async fn pick_projects_root(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let mut builder = app.dialog().file().set_title("选择项目根目录");
+    if let Some(directory) = initial_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+    {
+        builder = builder.set_directory(directory);
+    }
+    let picked = builder.set_parent(&window).blocking_pick_folder();
+    Ok(picked
+        .and_then(|file| file.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned()))
 }
 
 /// Switch the active persisted project and return the new snapshot.

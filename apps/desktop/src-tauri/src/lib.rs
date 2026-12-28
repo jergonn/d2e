@@ -7,16 +7,19 @@
 //! [`state::AppState`]. It also starts the loopback-only local automation API
 //! ([`automation`]) that the external DSH plugin uses to drive the running
 //! app; its discovery file and bearer token never reach the webview. The host
-//! registers no Tauri plugins, so the webview gets IPC plus the core defaults
-//! and no filesystem, shell, dialog or HTTP permissions.
+//! registers the dialog plugin only so one host-owned command can open the
+//! native projects-root folder picker; the webview still gets IPC plus the
+//! core defaults and no filesystem, shell, dialog or HTTP permissions.
 
 mod automation;
 mod commands;
 mod error;
+mod projects_root;
 mod sculta_bin;
 mod state;
 
 use state::AppState;
+use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 
 /// File name of the former in-app AI settings store. The file held the
@@ -24,14 +27,9 @@ use tauri::{Emitter, Manager};
 /// never reads it back.
 const LEGACY_AI_SETTINGS_FILE_NAME: &str = "ai-settings.json";
 
-/// Resolve the projects root: `D2E_PROJECTS_ROOT` when set and non-empty,
-/// otherwise `<OS Documents>/3D2Everything`.
-fn resolve_projects_root(
-    app: &tauri::App,
-) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    if let Some(root) = std::env::var_os("D2E_PROJECTS_ROOT").filter(|value| !value.is_empty()) {
-        return Ok(std::path::PathBuf::from(root));
-    }
+/// Projects root used when neither `D2E_PROJECTS_ROOT` nor a saved UI
+/// selection is available.
+fn default_projects_root(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(app
         .path()
         .document_dir()?
@@ -45,6 +43,7 @@ fn resolve_projects_root(
 /// exit code; the host does not panic on them.
 pub fn run() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| -> Result<(), Box<dyn std::error::Error>> {
             let data_dir = app.path().app_data_dir()?;
             let workspace_path = data_dir.join(d2e_core::WORKSPACE_FILE_NAME);
@@ -61,9 +60,44 @@ pub fn run() {
                     );
                 }
             }
-            let projects_root = resolve_projects_root(app)?;
-            let (state, warning) =
-                AppState::bootstrap(&projects_root, &session_path, &workspace_path)?;
+            // Root precedence: explicit environment override, then the last
+            // location selected in the UI, then <Documents>/3D2Everything.
+            let env_root =
+                std::env::var_os("D2E_PROJECTS_ROOT").filter(|value| !value.is_empty());
+            let saved_root = if env_root.is_none() {
+                projects_root::load(&data_dir)
+            } else {
+                None
+            };
+            let default_root = default_projects_root(app)?;
+            let preferred_root = env_root
+                .as_ref()
+                .map(PathBuf::from)
+                .or_else(|| saved_root.clone())
+                .unwrap_or_else(|| default_root.clone());
+            let (state, warning) = match AppState::bootstrap(
+                &preferred_root,
+                &session_path,
+                &workspace_path,
+            ) {
+                Ok(opened) => opened,
+                Err(error)
+                    if env_root.is_none()
+                        && saved_root.is_some()
+                        && preferred_root != default_root =>
+                {
+                    // A saved location (for example a removed drive) is only a
+                    // preference. Never let it prevent the application from
+                    // starting; fall back to the default root for this run.
+                    eprintln!(
+                        "3D2Everything: could not open saved projects root {}: {error}; falling back to {}",
+                        preferred_root.display(),
+                        default_root.display()
+                    );
+                    AppState::bootstrap(&default_root, &session_path, &workspace_path)?
+                }
+                Err(error) => return Err(error.into()),
+            };
             // Best effort: without a resource directory the resolver still
             // checks D2E_SCULTA_BIN, the executable directory and the dev
             // `.tools` fallback.
@@ -108,6 +142,8 @@ pub fn run() {
             commands::redo,
             commands::create_project,
             commands::create_project_from_template,
+            commands::pick_projects_root,
+            commands::set_projects_root,
             commands::switch_project,
             commands::create_part,
             commands::create_assembly,

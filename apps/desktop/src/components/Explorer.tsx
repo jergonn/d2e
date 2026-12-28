@@ -36,6 +36,7 @@ import {
 interface ExplorerProps {
   snapshot: AppSnapshot;
   busy: boolean;
+  changingRoot: boolean;
   refreshing: boolean;
   switchingTo: string | null;
   creatingAsset: AssetKind | null;
@@ -48,6 +49,7 @@ interface ExplorerProps {
   onConsumeCreateRequest: () => void;
   onOpenAsset: (kind: AssetKind, itemId: string) => void;
   onRefresh: () => Promise<boolean>;
+  onChangeProjectsRoot: () => Promise<boolean>;
   onOpenNewProject: () => void;
   onSwitchProject: (projectId: string) => Promise<boolean>;
   onCreateAsset: (kind: AssetKind, name: string) => Promise<boolean>;
@@ -105,6 +107,7 @@ function FileNodeIcon({ node }: { node: ProjectFileNode }) {
 export default function Explorer({
   snapshot,
   busy,
+  changingRoot,
   refreshing,
   switchingTo,
   creatingAsset,
@@ -117,6 +120,7 @@ export default function Explorer({
   onConsumeCreateRequest,
   onOpenAsset,
   onRefresh,
+  onChangeProjectsRoot,
   onOpenNewProject,
   onSwitchProject,
   onCreateAsset,
@@ -669,6 +673,19 @@ export default function Explorer({
         <p className="explorer-root" title={`项目根目录：${rootDisplayPath}`}>
           <span className="explorer-root-label">根目录</span>
           <span className="explorer-root-path">{rootDisplayPath}</span>
+          <button
+            type="button"
+            className="explorer-root-change"
+            title="更改项目根目录（旧位置的文件不会被移动）"
+            aria-label="更改项目根目录"
+            disabled={busy}
+            onClick={() => {
+              void onChangeProjectsRoot();
+            }}
+          >
+            {changingRoot ? <span className="mini-spinner" aria-hidden="true" /> : null}
+            {changingRoot ? "切换中" : "更改"}
+          </button>
         </p>
         {switchError !== null ? (
           <p className="inline-error" role="alert">

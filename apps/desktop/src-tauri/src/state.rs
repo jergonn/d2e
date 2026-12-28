@@ -9,6 +9,7 @@ use d2e_plugin_api::{PluginRegistry, RegisteredPlugin, RegistryError};
 use d2e_plugin_demo::DemoPlugin;
 use serde::Serialize;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -279,6 +280,83 @@ impl AppState {
     ) -> Result<(), ApiError> {
         self.lock_workspace()?
             .create_project_from_template(name, template)?;
+        Ok(())
+    }
+
+    /// Create a project from a built-in template at a user-selected projects
+    /// root. A different root becomes the active workspace location; the old
+    /// root's files are left untouched. Returns the new root when it changed
+    /// so the host can persist the choice.
+    pub fn create_project_from_template_in(
+        &self,
+        name: &str,
+        template: ProjectTemplate,
+        projects_root: &Path,
+    ) -> Result<Option<PathBuf>, ApiError> {
+        let target = validate_projects_root(projects_root)?;
+        let _operation = self.lock_automation_operation();
+        let mut workspace = self.lock_workspace()?;
+        if same_directory(workspace.root(), &target) {
+            workspace.create_project_from_template(name, template)?;
+            return Ok(None);
+        }
+        let data_dir = workspace
+            .session_path()
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| workspace.root().to_path_buf());
+        let (mut candidate, warning) = Workspace::open_for_creation(
+            &target,
+            workspace.session_path(),
+            workspace.legacy_workspace_path(),
+        )?;
+        candidate.with_history(&data_dir)?;
+        candidate.create_project_from_template(name, template)?;
+        if let Some(warning) = warning {
+            eprintln!("3D2Everything: {}", warning.message);
+        }
+        *workspace = candidate;
+        Ok(Some(target))
+    }
+
+    /// Switch the active projects root to another existing folder without
+    /// creating a project. The target must already contain at least one valid
+    /// project; creating a project in a new or empty folder goes through
+    /// [`Self::create_project_from_template_in`] instead. Files at the old root
+    /// stay untouched.
+    pub fn set_projects_root(&self, projects_root: &Path) -> Result<(), ApiError> {
+        let target = validate_projects_root(projects_root)?;
+        let _operation = self.lock_automation_operation();
+        let mut workspace = self.lock_workspace()?;
+        if same_directory(workspace.root(), &target) {
+            return Ok(());
+        }
+        let data_dir = workspace
+            .session_path()
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| workspace.root().to_path_buf());
+        let (mut candidate, warning) = Workspace::open_for_creation(
+            &target,
+            workspace.session_path(),
+            workspace.legacy_workspace_path(),
+        )?;
+        if candidate.projects().is_empty() {
+            return Err(ApiError::new(
+                "projects_root_empty",
+                format!(
+                    "所选位置中没有可用项目：{}。请使用“新建项目”选择该位置创建项目。",
+                    target.display()
+                ),
+            ));
+        }
+        candidate.with_history(&data_dir)?;
+        if let Some(warning) = warning {
+            eprintln!("3D2Everything: {}", warning.message);
+        }
+        *workspace = candidate;
         Ok(())
     }
 
@@ -681,6 +759,45 @@ fn select_project_for_automation(
     Ok(())
 }
 
+/// Validate a projects root typed or picked in the UI. Relative paths are
+/// rejected because their meaning depends on the process working directory.
+fn validate_projects_root(path: &Path) -> Result<PathBuf, ApiError> {
+    let raw = path.to_string_lossy();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            "invalid_projects_root",
+            "请选择项目位置。项目需要保存在一个绝对路径中。",
+        ));
+    }
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.is_absolute() {
+        return Err(ApiError::new(
+            "invalid_projects_root",
+            format!("项目位置必须是绝对路径：{trimmed}"),
+        ));
+    }
+    if candidate.exists() && !candidate.is_dir() {
+        return Err(ApiError::new(
+            "invalid_projects_root",
+            format!("项目位置不是文件夹：{trimmed}"),
+        ));
+    }
+    Ok(candidate)
+}
+
+/// Compare directories after resolving symlinks, junctions and Windows path
+/// casing. Non-existent paths fall back to a lexical comparison.
+fn same_directory(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
 /// The core and plugin parts of a UI snapshot (everything except process info).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -902,6 +1019,107 @@ mod tests {
             .contributions
             .iter()
             .any(|contribution| contribution.kind == ContributionKind::Template));
+    }
+
+    #[test]
+    fn create_project_in_a_new_root_switches_workspace_without_moving_old_files() {
+        let dir = TempDir::new("chosen-root");
+        let state = bootstrap_temp(&dir);
+        let old_root = dir.workspace_path();
+        let old_project = old_root.join("遥控车底盘/project.json");
+        assert!(old_project.is_file());
+
+        let new_root = dir.path.join("my projects").join("D2E");
+        assert!(!new_root.exists());
+        let changed = state
+            .create_project_from_template_in("任意位置项目", ProjectTemplate::Empty, &new_root)
+            .expect("create in a chosen root");
+        assert_eq!(changed.as_deref(), Some(new_root.as_path()));
+        let snapshot = state.snapshot_data().expect("snapshot");
+        assert_eq!(snapshot.projects_root, new_root.to_string_lossy());
+        assert_eq!(snapshot.active_project_id, "任意位置项目");
+        assert!(new_root.join("任意位置项目/project.json").is_file());
+        assert!(
+            !new_root.join("遥控车底盘").exists(),
+            "the chosen root must not receive an unwanted seed project"
+        );
+        assert!(
+            old_project.is_file(),
+            "switching location must leave the previous root untouched"
+        );
+
+        let changed_again = state
+            .create_project_from_template_in("第二个项目", ProjectTemplate::Empty, &new_root)
+            .expect("create in the current root");
+        assert!(
+            changed_again.is_none(),
+            "the current root is not reported as changed"
+        );
+        assert!(new_root.join("第二个项目/project.json").is_file());
+        assert!(new_root.join("任意位置项目/project.json").is_file());
+
+        let relative = state
+            .create_project_from_template_in(
+                "相对路径",
+                ProjectTemplate::Empty,
+                Path::new("relative-root"),
+            )
+            .expect_err("relative roots must be rejected");
+        assert_eq!(relative.code, "invalid_projects_root");
+        let file = dir.path.join("not-a-directory.txt");
+        fs::write(&file, b"x").expect("write file");
+        let not_a_dir = state
+            .create_project_from_template_in("指向文件", ProjectTemplate::Empty, &file)
+            .expect_err("file roots must be rejected");
+        assert_eq!(not_a_dir.code, "invalid_projects_root");
+        assert_eq!(
+            state.snapshot_data().expect("snapshot").projects_root,
+            new_root.to_string_lossy(),
+            "failed attempts must leave the active root unchanged"
+        );
+    }
+
+    #[test]
+    fn set_projects_root_switches_between_existing_locations_and_rejects_empty_roots() {
+        let dir = TempDir::new("switch-root");
+        let state = bootstrap_temp(&dir);
+        let old_root = dir.workspace_path();
+        let other_root = dir.path.join("other-root");
+        state
+            .create_project_from_template_in("另一个位置", ProjectTemplate::Empty, &other_root)
+            .expect("create project in the other root");
+        assert_eq!(
+            state.snapshot_data().expect("snapshot").projects_root,
+            other_root.to_string_lossy()
+        );
+
+        state
+            .set_projects_root(&old_root)
+            .expect("switch back to the original root");
+        let snapshot = state.snapshot_data().expect("snapshot");
+        assert_eq!(snapshot.projects_root, old_root.to_string_lossy());
+        assert!(snapshot.projects.iter().any(|project| project.name == "遥控车底盘"));
+        assert!(old_root.join("遥控车底盘/project.json").is_file());
+
+        let empty_root = dir.path.join("empty-root");
+        fs::create_dir_all(&empty_root).expect("create empty root");
+        let error = state
+            .set_projects_root(&empty_root)
+            .expect_err("an empty root cannot be opened for browsing");
+        assert_eq!(error.code, "projects_root_empty");
+        assert_eq!(
+            state.snapshot_data().expect("snapshot").projects_root,
+            old_root.to_string_lossy(),
+            "a rejected root change must leave the active root unchanged"
+        );
+
+        state
+            .set_projects_root(&old_root)
+            .expect("selecting the active root is a no-op");
+        let relative = state
+            .set_projects_root(Path::new("relative-root"))
+            .expect_err("relative roots must be rejected");
+        assert_eq!(relative.code, "invalid_projects_root");
     }
 
     #[test]

@@ -45,11 +45,11 @@ d2e 内部没有聊天面板、模型提供商设置或 API Key。
 
 ## 功能
 
-- **纯文件项目。** 每个项目是 `<Documents>\3D2Everything` 下的一个文件夹。`project.json`、`parts/<part>/part.json`、`assemblies/<name>.assembly.json`、`geometry/`、`drawings/`、`exports/` 和 `history/` 都是原子写入的普通文件，保持可编辑、可检查、易备份。
+- **纯文件项目。** 每个项目是当前项目根目录（默认 `<Documents>\3D2Everything`，可改为任意绝对路径）下的一个文件夹。`project.json`、`parts/<part>/part.json`、`assemblies/<name>.assembly.json`、`geometry/`、`drawings/`、`exports/` 和 `history/` 都是原子写入的普通文件，保持可编辑、可检查、易备份。
 - **零件与锚点。** 零件带有预定义锚点，例如 `top`、`bottom`、`axis-x`、`axis-z` 和点锚点 `origin` / 中心点，也支持零件专属锚点。没有配方的零件显示占位符。
 - **手动与程序化装配。** 装配体保存已放置的实例，以及 `faceCoincident`、`coaxial` 或 `pointCoincident` 锚点约束。纯 Rust 求解器计算变换，冲突时拒绝保存。实例可在工作台或 DSH 工具中增删、移动、旋转、固定/取消固定和添加约束。
 - **真实 Sculta 几何。** 零件保存的 `model.sculta` 配方由随应用附带的 Sculta 进程求值为真实 GLB，并加载到 Three.js 视口。成功结果必须是单个闭合实体。STL 和 3MF 导出写入 `exports/`。
-- **工作台界面。** 包含三维视口、模型校验、属性、Sculta 编辑器、装配编辑器、插件描述、项目文件浏览器、撤销/重做历史和外观/视口偏好。IDE 风格的 **新建项目** 对话框提供可搜索模板（空白项目 / 示例装配）、项目名称、只读的项目根目录和实时创建路径预览；示例项目创建后可直接打开 `底盘总成` 装配体。
+- **工作台界面。** 包含三维视口、模型校验、属性、Sculta 编辑器、装配编辑器、插件描述、项目文件浏览器、撤销/重做历史和外观/视口偏好。IDE 风格的 **新建项目** 对话框提供可搜索模板（空白项目 / 示例装配）、项目名称、可编辑的保存位置、原生文件夹选择器和实时创建路径预览；示例项目创建后可直接打开 `底盘总成` 装配体。
 - **DeepSeek Harness 桥接。** 独立的 [dsh-d2e-plugin](https://github.com/jergonn/dsh-d2e-plugin) 提供 16 个 `d2e_*` 工具，并在 DSH 模式选择器后增加紧凑的 **3D2Everything** 控件。它按对话显式启用：启用并绑定项目之前，工具不会执行。绑定按 DSH Session id 保存，子智能体继承绑定，每次读取状态或修改都会携带绑定的 `projectId`。插件每两秒发送一次心跳，驱动 d2e 的 **DSH 在线 / DSH 离线** 实时状态。
 - **不内嵌 AI。** 之前的聊天和提供商界面已经移除。模型选择、凭据和对话全部留在 DSH 中。
 
@@ -181,8 +181,8 @@ flowchart LR
 
 ## 项目数据
 
-- **项目根目录** — 默认是 `<Documents>\3D2Everything`，可用 `D2E_PROJECTS_ROOT` 覆盖。每个包含有效 `project.json` 的直接子文件夹是一个项目，文件夹名就是项目 id。项目包含 `project.json`、`parts/<part>/part.json`、`assemblies/<assembly>.assembly.json`，以及 `geometry/`、`drawings/`、`exports/` 和 `history/`。
-- **应用状态** — 位于 `%APPDATA%\com.threed2everything.desktop`：`session.json`（当前项目 id）、`d2e-automation.json`（回环端口和本次启动令牌）以及旧版迁移备份。DSH 桥接的绑定保存在 DSH 中，不在 d2e 中。
+- **项目根目录** — 默认是 `<Documents>\3D2Everything`。在 **新建项目** 对话框里可以直接输入任意绝对路径，或点 **浏览…** 选择文件夹；所选位置会写入应用数据目录下的 `projects-root.json`，下次启动继续使用。`D2E_PROJECTS_ROOT` 的优先级最高。在另一个文件夹里创建项目会把当前项目根目录切换到该位置，原位置的文件和项目不会被移动或删除（点资源管理器“根目录”旁的 **更改** 即可重新打开之前的位置）。每个包含有效 `project.json` 的直接子文件夹是一个项目，文件夹名就是项目 id。项目包含 `project.json`、`parts/<part>/part.json`、`assemblies/<assembly>.assembly.json`，以及 `geometry/`、`drawings/`、`exports/` 和 `history/`。
+- **应用状态** — 位于 `%APPDATA%\com.threed2everything.desktop`：`session.json`（当前项目 id）、`projects-root.json`（上次选择的项目根目录）、`d2e-automation.json`（回环端口和本次启动令牌）、按根目录隔离的 `history/` 撤销/重做状态，以及旧版迁移备份。DSH 桥接的绑定保存在 DSH 中，不在 d2e 中。
 - **已移除的 AI 数据** — 早期版本在 `ai-settings.json` 中保存提供商设置和密钥。启动时会尽力删除密钥文件；d2e 现在没有模型配置、API Key 或聊天历史。DSH 保留自己的凭据和对话。
 - **工作台偏好** — WebView `localStorage` 中的 `3d2everything.workbench.settings.v1`。
 
@@ -223,7 +223,7 @@ apps/desktop/src-tauri/resources/  随应用附带的 Sculta 可执行文件和�
 
 - 真实几何需要保存的 `model.sculta` 配方，并成功运行 Sculta。只接受单个闭合实体。没有参数化特征树、装配体级真实网格导出、STEP 导出、工程图或 BOM。
 - 只支持 `faceCoincident`、`coaxial` 和 `pointCoincident` 约束。DSH 的 `d2e_add_assembly_constraint` 工具暴露 `faceCoincident` 和 `coaxial`。没有旋转/滑动关节或锚点编辑器。
-- 项目根目录没有文件夹选择器；没有文件监视器、项目删除/重命名/复制命令或修订历史界面。外部修改需要刷新或重新打开后才能看到。
+- 同一时间只激活一个项目根目录：不同文件夹中的项目不会合并到同一列表。没有文件监视器、项目删除/重命名/复制命令或修订历史界面。外部修改需要刷新或重新打开后才能看到。
 - 编译进应用的插件注册表仅用于展示，不会动态加载第三方 d2e 插件。可执行的 DSH 扩展是独立的 `dsh-d2e-plugin` 仓库。
 - 安装程序没有代码签名，只支持 x64 Windows。
 

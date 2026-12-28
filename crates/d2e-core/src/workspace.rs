@@ -1518,6 +1518,41 @@ impl Workspace {
         session_path: impl AsRef<Path>,
         legacy_workspace_path: impl AsRef<Path>,
     ) -> Result<(Self, Option<WorkspaceWarning>), CoreError> {
+        Self::open_internal(
+            projects_root,
+            session_path,
+            legacy_workspace_path,
+            true,
+        )
+    }
+
+    /// Open a projects root for creating a project at a user-chosen location.
+    ///
+    /// This behaves like [`Self::open`] for an existing root with valid
+    /// projects, but an empty root stays empty: it neither seeds the example
+    /// project nor imports the legacy workspace. That lets the caller create
+    /// the first project in the chosen folder without leaving an unwanted
+    /// seed project next to it. The caller must create a project before
+    /// installing this workspace as the active application state.
+    pub fn open_for_creation(
+        projects_root: impl AsRef<Path>,
+        session_path: impl AsRef<Path>,
+        legacy_workspace_path: impl AsRef<Path>,
+    ) -> Result<(Self, Option<WorkspaceWarning>), CoreError> {
+        Self::open_internal(
+            projects_root,
+            session_path,
+            legacy_workspace_path,
+            false,
+        )
+    }
+
+    fn open_internal(
+        projects_root: impl AsRef<Path>,
+        session_path: impl AsRef<Path>,
+        legacy_workspace_path: impl AsRef<Path>,
+        seed_if_empty: bool,
+    ) -> Result<(Self, Option<WorkspaceWarning>), CoreError> {
         let root = projects_root.as_ref().to_path_buf();
         let session_path = session_path.as_ref().to_path_buf();
         let legacy_path = legacy_workspace_path.as_ref().to_path_buf();
@@ -1530,22 +1565,26 @@ impl Workspace {
 
         let mut warnings = Vec::new();
         let mut loaded = scan_projects(&root, &mut warnings)?;
-        if loaded.is_empty() && legacy_path.exists() {
+        if seed_if_empty && loaded.is_empty() && legacy_path.exists() {
             if migrate_legacy(&root, &session_path, &legacy_path, &mut warnings)? {
                 loaded = scan_projects(&root, &mut warnings)?;
             }
         }
-        if loaded.is_empty() {
+        if seed_if_empty && loaded.is_empty() {
             seed_project(&root, &session_path, &mut warnings)?;
             loaded = scan_projects(&root, &mut warnings)?;
         }
-        if loaded.is_empty() {
+        if seed_if_empty && loaded.is_empty() {
             return Err(save_error(
                 &root,
                 "项目根目录中没有可用的项目，且示例项目未能写入".to_owned(),
             ));
         }
-        let (state, assembly_paths) = assemble_state(loaded, &session_path, &mut warnings);
+        let (state, assembly_paths) = if loaded.is_empty() {
+            (CoreState::empty(), HashMap::new())
+        } else {
+            assemble_state(loaded, &session_path, &mut warnings)
+        };
         let warning = warnings.first().cloned();
         Ok((
             Self {
@@ -2209,6 +2248,71 @@ mod tests {
             .iter()
             .find(|instance| instance.id == instance_id)
             .expect("instance exists")
+    }
+
+    #[test]
+    fn open_for_creation_leaves_a_chosen_empty_root_unseeded() {
+        let dir = TempDir::new("chosen-root");
+        let root = dir.path.join("chosen-root");
+        let (mut workspace, warning) = Workspace::open_for_creation(
+            &root,
+            &dir.session_path(),
+            &dir.legacy_path(),
+        )
+        .expect("an empty root opens for creation");
+        assert!(warning.is_none());
+        assert!(workspace.projects().is_empty());
+        assert!(root.is_dir());
+
+        workspace
+            .create_project_from_template("任意位置", ProjectTemplate::Empty)
+            .expect("create the first project in the chosen root");
+        assert_eq!(workspace.active_project_id(), "任意位置");
+        assert!(root.join("任意位置/project.json").is_file());
+        assert!(
+            !root.join("遥控车底盘").exists(),
+            "choosing a new location must not seed an extra example project"
+        );
+
+        let reopened = open_at(&root);
+        assert_eq!(reopened.active_project_id(), "任意位置");
+        assert_eq!(reopened.projects().len(), 1);
+    }
+
+    #[test]
+    fn history_is_scoped_to_each_projects_root() {
+        let dir = TempDir::new("history-roots");
+        let root_a = dir.path.join("root-a");
+        let root_b = dir.path.join("root-b");
+
+        let mut a = open_at(&root_a);
+        a.with_history(&dir.path).expect("attach history A");
+        a.create_project("甲根").expect("create project in A");
+
+        let mut b = open_at(&root_b);
+        b.with_history(&dir.path).expect("attach history B");
+        assert_eq!(
+            b.undo().unwrap_err().code(),
+            "undo_stack_empty",
+            "a fresh root must not inherit another root's undo stack"
+        );
+        assert!(root_a.join("甲根/project.json").is_file());
+        assert!(root_b.join("遥控车底盘/project.json").is_file());
+
+        let mut reopened_a = open_at(&root_a);
+        reopened_a
+            .with_history(&dir.path)
+            .expect("reattach history A");
+        assert!(
+            reopened_a
+                .history_store()
+                .expect("history store")
+                .checkpoint_count()
+                > 0
+        );
+        reopened_a.undo().expect("undo A's project creation");
+        assert!(!root_a.join("甲根").exists());
+        assert_eq!(reopened_a.active_project_id(), "遥控车底盘");
     }
 
     #[test]

@@ -1109,6 +1109,38 @@ kbd {
   white-space: nowrap;
 }
 
+.explorer-root-change {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 4px;
+  color: var(--accent);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.explorer-root-change:hover:not(:disabled) {
+  color: var(--accent-hover);
+  background: var(--bg-hover);
+}
+
+.explorer-root-change:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.explorer-root-change .mini-spinner {
+  width: 10px;
+  height: 10px;
+}
+
 /* Inline refresh feedback (error is dismissable, info is a polite status). */
 
 .explorer-info {
@@ -3628,7 +3660,7 @@ kbd {
   white-space: nowrap;
 }
 
-/* Right pane: name, fixed location, live path preview and template summary */
+/* Right pane: name, editable location, live path preview and template summary */
 
 .new-project-main {
   min-width: 0;
@@ -3717,6 +3749,7 @@ kbd {
   position: relative;
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 
 .new-project-location-icon {
@@ -3729,15 +3762,29 @@ kbd {
 }
 
 .new-project-location .new-project-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
   padding-right: 10px;
   padding-left: 32px;
-  background: var(--bg-choice);
-  color: var(--text-muted);
-  cursor: default;
 }
 
-.new-project-location .new-project-input:hover {
-  border-color: var(--border);
+.new-project-browse {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.new-project-browse .mini-spinner {
+  width: 12px;
+  height: 12px;
+}
+
+.new-project-location-help {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .new-project-path {

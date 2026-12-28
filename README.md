@@ -45,11 +45,11 @@ There is no chat panel, model provider setting or API key inside d2e.
 
 ## Features
 
-- **Pure-file projects.** One folder per project under `<Documents>\3D2Everything`. `project.json`, `parts/<part>/part.json`, `assemblies/<name>.assembly.json`, `geometry/`, `drawings/`, `exports/` and `history/` are ordinary files written atomically. Projects stay editable, inspectable and easy to back up.
+- **Pure-file projects.** One folder per project under the active projects root (`<Documents>\3D2Everything` by default, changeable to any absolute folder). `project.json`, `parts/<part>/part.json`, `assemblies/<name>.assembly.json`, `geometry/`, `drawings/`, `exports/` and `history/` are ordinary files written atomically. Projects stay editable, inspectable and easy to back up.
 - **Parts and anchors.** Parts carry predefined anchors such as `top`, `bottom`, `axis-x`, `axis-z` and the point anchor `origin` / 中心点, plus part-specific anchors. Parts without a recipe show a placeholder.
 - **Manual and programmatic assembly.** Assemblies hold placed instances and `faceCoincident`, `coaxial` or `pointCoincident` anchor constraints. A pure-Rust solver computes transforms and rejects conflicts without saving. Instances can be added, removed, moved, rotated, fixed/unfixed and constrained from the workbench or through DSH tools.
 - **Real Sculta geometry.** A part's saved `model.sculta` recipe is evaluated by the bundled Sculta process into a real GLB, loaded in the Three.js viewport. A successful result must be one watertight solid. STL and 3MF exports are written under `exports/`.
-- **Workbench UI.** 3D viewport, model verification, properties, Sculta editor, assembly editor, plugin descriptors, project-file explorer, undo/redo history and appearance/viewport preferences. The IDE-style **新建项目** dialog offers searchable templates (空白项目 / 示例装配), a name, the read-only projects root and a live create-path preview; the sample can open its `底盘总成` assembly after creation.
+- **Workbench UI.** 3D viewport, model verification, properties, Sculta editor, assembly editor, plugin descriptors, project-file explorer, undo/redo history and appearance/viewport preferences. The IDE-style **新建项目** dialog offers searchable templates (空白项目 / 示例装配), a name, an editable save location with a native folder picker and a live create-path preview; the sample can open its `底盘总成` assembly after creation.
 - **DeepSeek Harness bridge.** The separate [dsh-d2e-plugin](https://github.com/jergonn/dsh-d2e-plugin) adds 16 `d2e_*` tools and a compact **3D2Everything** control after DSH's mode selector. It is opt-in per conversation: the tools stay inert until you enable the plugin and bind a project. The binding is stored per DSH Session id, subagents inherit it, and every state or mutation call sends the bound `projectId`. A two-second heartbeat drives d2e's live **DSH 在线 / DSH 离线** indicator.
 - **No embedded AI.** Earlier chat and provider screens are gone. Model selection, credentials and conversations stay entirely in DSH.
 
@@ -181,8 +181,8 @@ The complete route list, payloads and error shapes are in [docs/dsh-integration.
 
 ## Project data
 
-- **Projects root** — `<Documents>\3D2Everything` by default; `D2E_PROJECTS_ROOT` overrides it. Each direct child folder with a valid `project.json` is a project and the folder name is the project id. A project contains `project.json`, `parts/<part>/part.json`, `assemblies/<assembly>.assembly.json`, plus `geometry/`, `drawings/`, `exports/` and `history/`.
-- **App state** — in `%APPDATA%\com.threed2everything.desktop`: `session.json` (active project id), `d2e-automation.json` (loopback port and per-launch token) and any legacy migration backups. The DSH bridge's own bindings live in DSH, not in d2e.
+- **Projects root** — `<Documents>\3D2Everything` by default. You can enter any absolute folder in the **新建项目** dialog or pick one with **浏览…**; the choice is saved in `projects-root.json` under the app-data directory and reused on the next launch. `D2E_PROJECTS_ROOT` has the highest priority. Creating a project in a different folder switches the active projects root; files and projects at the previous location are left untouched (use **更改** next to the explorer's 根目录 to reopen your previous folder). Each direct child folder with a valid `project.json` is a project and the folder name is the project id. A project contains `project.json`, `parts/<part>/part.json`, `assemblies/<assembly>.assembly.json`, plus `geometry/`, `drawings/`, `exports/` and `history/`.
+- **App state** — in `%APPDATA%\com.threed2everything.desktop`: `session.json` (active project id), `projects-root.json` (last selected projects root), `d2e-automation.json` (loopback port and per-launch token), per-root undo/redo state under `history/` and any legacy migration backups. The DSH bridge's own bindings live in DSH, not in d2e.
 - **Removed AI data** — earlier versions stored provider settings and a key in `ai-settings.json`. The key file is deleted best-effort at startup; d2e has no model configuration, API key or chat history. DSH keeps its own credentials and conversations.
 - **Workbench preferences** — WebView `localStorage` key `3d2everything.workbench.settings.v1`.
 
@@ -223,7 +223,7 @@ The executable DSH bridge is not part of this repository; it is maintained at [j
 
 - Real geometry requires a saved `model.sculta` recipe and a successful Sculta run. Only one watertight solid is accepted. There is no parametric feature tree, assembly-level real-mesh export, STEP export, drawings or BOM.
 - Only `faceCoincident`, `coaxial` and `pointCoincident` constraints exist. The DSH `d2e_add_assembly_constraint` tool exposes `faceCoincident` and `coaxial`. There are no revolute/slider joints or anchor editor.
-- There is no folder picker for the projects root, file watcher, project delete/rename/duplicate command or revision history UI. External edits appear after refresh or reopen.
+- Only one projects root is active at a time: projects from different folders are not merged into one list. There is no file watcher, project delete/rename/duplicate command or revision history UI. External edits appear after refresh or reopen.
 - The compiled-in plugin registry is display-only. Third-party d2e plugins are not dynamically loaded. The executable DSH extension is the separate `dsh-d2e-plugin` repository.
 - The installer is unsigned and only x64 Windows is targeted.
 

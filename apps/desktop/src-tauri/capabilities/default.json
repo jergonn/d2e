@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window baseline. The workbench only calls the app's own Tauri commands; no filesystem, shell, HTTP, dialog or updater permissions are granted. core:default covers Tauri's built-in window/event/app core APIs.",
+  "description": "Main window baseline. The workbench only calls the app's own Tauri commands; no filesystem, shell, HTTP, dialog or updater permissions are granted. Native folder selection is opened by a host-owned command, not by webview dialog permissions. core:default covers Tauri's built-in window/event/app core APIs.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

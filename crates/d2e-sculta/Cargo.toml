@@ -1,0 +1,11 @@
+[package]
+name = "d2e-sculta"
+version.workspace = true
+edition.workspace = true
+description = "Synchronous Rust adapter for the Sculta CLI geometry kernel (iteration-1 spike)"
+license-file.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

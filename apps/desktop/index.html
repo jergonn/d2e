@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#191a1c" />
+    <title>3D2Everything</title>
+    <script>
+      // Apply the persisted theme/density before first paint to avoid a flash.
+      // Keep the key and payload shape in sync with src/lib/settings.ts.
+      (function () {
+        var theme = "dark";
+        var density = "compact";
+        try {
+          var raw = window.localStorage.getItem("3d2everything.workbench.settings.v1");
+          var parsed = raw ? JSON.parse(raw) : null;
+          var stored = parsed && parsed.settings ? parsed.settings : parsed;
+          if (stored && (stored.theme === "light" || stored.theme === "dark" || stored.theme === "system")) {
+            theme = stored.theme;
+          }
+          if (stored && (stored.density === "comfortable" || stored.density === "compact")) {
+            density = stored.density;
+          }
+        } catch (error) {
+          /* storage unavailable: fall back to defaults */
+        }
+        if (theme === "system") {
+          theme =
+            window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+        }
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.density = density;
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #191a1c;
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background: #e9eaee;
+      }
+
+      /* Instant first paint before the JS bundle loads. */
+      .boot-stage {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: radial-gradient(circle at 50% 46%, #1e2c44 0%, #121722 46%, #0b0e14 100%);
+        color: #dfe7f2;
+      }
+      html[data-theme="light"] .boot-stage {
+        background: radial-gradient(circle at 50% 46%, #ffffff 0%, #e8edf5 52%, #dce3ee 100%);
+        color: #1b2534;
+      }
+      .boot-stage::before {
+        content: "";
+        position: absolute;
+        inset: -20%;
+        background: conic-gradient(from 0deg, transparent 0deg, rgba(56, 113, 225, 0.14) 55deg, transparent 115deg, transparent 180deg, rgba(126, 168, 255, 0.1) 235deg, transparent 295deg);
+        animation: boot-sweep 4s linear infinite;
+      }
+      .boot-emblem {
+        position: relative;
+        width: 72px;
+        height: 72px;
+        border-radius: 20px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(56, 113, 225, 0.12);
+        border: 1px solid rgba(126, 168, 255, 0.38);
+        box-shadow: 0 0 46px rgba(56, 113, 225, 0.32), inset 0 0 24px rgba(56, 113, 225, 0.16);
+        animation: boot-pulse 1.8s ease-in-out infinite;
+      }
+      .boot-emblem::after {
+        content: "";
+        position: absolute;
+        inset: -14px;
+        border-radius: 28px;
+        border: 1px solid rgba(126, 168, 255, 0.22);
+        border-top-color: #3871e1;
+        border-right-color: rgba(56, 113, 225, 0.65);
+        animation: boot-spin 1.1s linear infinite;
+      }
+      .boot-emblem svg {
+        width: 38px;
+        height: 38px;
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @keyframes boot-sweep { to { transform: rotate(360deg); } }
+      @keyframes boot-pulse { 50% { transform: scale(1.045); } }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot-stage">
+        <div class="boot-emblem">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2.4 20.8 7.2v9.6L12 21.6 3.2 16.8V7.2L12 2.4Z" fill="#3871e1" fill-opacity=".24" />
+            <path d="M12 3.5 19.5 7.8 12 12.2 4.5 7.8 12 3.5Z" fill="#3871e1" fill-opacity=".96" />
+            <path d="M4.5 7.8 12 12.2v7.9l-7.5-3.85V7.8Z" fill="#3871e1" fill-opacity=".68" />
+            <path d="M19.5 7.8v8.45L12 20.1v-7.9l7.5-4.4Z" fill="#3871e1" fill-opacity=".42" />
+          </svg>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>3D2Everything 布局设计稿</title>
+<style>
+  :root {
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --accent: #3871e1;
+    --accent-soft: #dbe7ff;
+    --text: #1c2430;
+    --muted: #667085;
+    --faint: #98a2b3;
+    --border: #d9dde5;
+    --border-strong: #c2c8d3;
+    --chrome: #eef0f4;
+    --panel: #ffffff;
+    --editor: #f5f7fa;
+    --viewport: #eef1f6;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: var(--font); color: var(--text); background: #d7dbe3; overflow: hidden; }
+  button { font-family: inherit; }
+
+  .window { width: 1600px; height: 900px; display: flex; flex-direction: column; overflow: hidden; background: var(--editor); }
+
+  /* ── Menu bar ─────────────────────────────── */
+  .menubar { height: 34px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 8px; background: var(--chrome); border-bottom: 1px solid var(--border); font-size: 12.5px; user-select: none; }
+  .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; padding: 0 10px 0 2px; white-space: nowrap; }
+  .brand svg { width: 18px; height: 18px; }
+  .menu { padding: 4px 9px; border-radius: 4px; color: #303846; }
+  .menu:hover { background: #e0e5ee; }
+  .spacer { flex: 1; }
+  .menu-right { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  .icon-ghost { width: 26px; height: 24px; border: 0; background: transparent; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: #596273; }
+  .icon-ghost svg { width: 15px; height: 15px; }
+  .project-chip { display: flex; align-items: center; gap: 5px; padding: 3px 4px; }
+  .project-chip svg { width: 14px; height: 14px; color: #738096; }
+
+  /* ── Workspace: 3 columns, both sidebars reach the menu bar ── */
+  .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 266px minmax(0, 1fr) 356px; }
+
+  /* Explorer */
+  .explorer { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .explorer-head { height: 32px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 12px; color: #4c5668; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; }
+  .explorer-head-actions { display: flex; gap: 2px; }
+  .explorer-head-actions .icon-ghost { width: 22px; height: 22px; }
+  .explorer-head-actions svg { width: 14px; height: 14px; }
+  .project-row { padding: 2px 10px 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; }
+  .select-box { height: 28px; border: 1px solid var(--border); border-radius: 4px; background: #fff; display: flex; align-items: center; justify-content: space-between; padding: 0 8px; font-size: 12px; color: #1f2937; box-shadow: 0 1px 1px rgba(16,24,40,.03); }
+  .select-box .chev { width: 12px; height: 12px; color: #8b95a5; }
+  .root-path { font-size: 10.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: Consolas, monospace; }
+  .tree { padding: 6px 0 10px; flex: 1; overflow: hidden; font-size: 12px; }
+  .tree-row { display: flex; align-items: center; height: 25px; padding-right: 8px; white-space: nowrap; color: #2a3342; }
+  .tree-row:hover { background: #f1f4f9; }
+  .tree-row.selected { background: #d9e6ff; color: #17233a; }
+  .tree-row .chev { width: 12px; height: 12px; margin-right: 2px; color: #8490a3; flex: none; }
+  .tree-row .chev.right { transform: rotate(-90deg); }
+  .tree-row .ficon { width: 15px; height: 15px; margin-right: 5px; color: #78869b; flex: none; }
+  .tree-row.selected .ficon { color: #2e5eb8; }
+  .tree-row .label { overflow: hidden; text-overflow: ellipsis; }
+  .tree-count { margin-left: auto; color: var(--faint); font-size: 10.5px; padding-left: 6px; }
+
+  /* Center column */
+  .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--editor); }
+
+  /* Ribbon: grouped tools at the top of the center column only */
+  .ribbon { position: relative; z-index: 8; flex: none; display: flex; align-items: stretch; gap: 6px; height: 66px; padding: 0 14px; background: linear-gradient(#f2f4f7, #e9ecf2); border-bottom: 1px solid var(--border); user-select: none; }
+  .ribbon-group { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 6px 12px 5px; position: relative; }
+  .ribbon-label { font-size: 10.5px; font-weight: 600; color: #778396; letter-spacing: 0.06em; line-height: 1.2; padding-left: 2px; }
+  .ribbon-tools { display: flex; align-items: center; gap: 4px; }
+  .r-tool { position: relative; width: 34px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: #fff; border: 1px solid #d2d8e2; border-radius: 4px; color: #4f5b6d; box-shadow: 0 1px 1px rgba(16,24,40,.04); transition: background .1s ease, border-color .1s ease, color .1s ease; }
+  .r-tool svg { width: 17px; height: 17px; }
+  .r-tool:hover { background: #f5f8fd; border-color: #aeb9cb; color: #1f2a3a; }
+  .r-tool.active { background: #d8e6ff; border-color: #7ea6f2; color: #2256b8; box-shadow: inset 0 0 0 1px rgba(56,113,225,.16); }
+  .r-tool.dim { color: #9aa5b5; background: #f7f8fa; border-color: #e0e4eb; box-shadow: none; }
+  .r-tool::after { content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 7px); transform: translateX(-50%) translateY(-2px); z-index: 40; padding: 4px 9px; background: #ffffff; color: #1f2937; border: 1px solid #c4cbd7; border-radius: 4px; box-shadow: 0 6px 18px rgba(16,24,40,.16); font-size: 11px; line-height: 1.25; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .1s ease, transform .1s ease; }
+  .r-tool:hover::after, .r-tool.demo-tip::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .r-tool.demo-tip::after { transition: none; }
+  .ribbon-status { margin-left: auto; align-self: center; display: flex; align-items: center; gap: 6px; font-size: 11px; color: #7b8799; }
+
+  /* Tabs + viewport */
+  .tabbar { height: 32px; flex: none; display: flex; align-items: stretch; background: #e9ecf1; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .ed-tab { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 12px; border-right: 1px solid var(--border); color: #5f6b7c; position: relative; }
+  .ed-tab svg { width: 14px; height: 14px; }
+  .ed-tab.active { background: #f5f7fa; color: #17233a; font-weight: 600; }
+  .ed-tab.active::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+  .ed-tab .x { margin-left: 4px; color: #98a2b3; font-size: 14px; line-height: 1; font-weight: 400; }
+  .viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--viewport); }
+  .viewport svg.scene { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .vp-caption { position: absolute; left: 16px; top: 12px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; }
+  .vp-caption strong { font-size: 13px; font-weight: 600; color: #1b2534; }
+  .vp-caption span { font-size: 11px; color: #617086; }
+
+  /* Right inspector */
+  .details { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .tool-tabs { height: 32px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .tool-tab { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; font-size: 12px; color: #6b7688; position: relative; }
+  .tool-tab svg { width: 13px; height: 13px; }
+  .tool-tab.active { color: #17233a; font-weight: 600; }
+  .tool-tab.active::after { content: ""; position: absolute; left: 7px; right: 7px; bottom: -1px; height: 2px; background: var(--accent); border-radius: 1px; }
+  .tool-collapse { margin-left: auto; align-self: center; width: 24px; height: 24px; border: 0; background: transparent; color: #7b8799; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
+  .tool-collapse svg { width: 14px; height: 14px; }
+  .panel { flex: 1; min-height: 0; overflow: hidden; padding: 10px 12px 14px; }
+  .meta-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #7b8799; padding-bottom: 7px; border-bottom: 1px solid #edf0f4; margin-bottom: 9px; }
+  .meta-row .tag { background: #eef1f6; border: 1px solid #e0e5ed; border-radius: 3px; padding: 1px 5px; font-size: 10px; color: #7e899a; }
+  .add-row { display: flex; gap: 6px; margin-bottom: 11px; }
+  .add-row .select-box { flex: 1; height: 30px; }
+  .btn { height: 30px; padding: 0 12px; border-radius: 4px; border: 1px solid var(--border-strong); background: #fff; font-size: 12px; color: #263246; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .section-title { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: #3a4557; margin: 0 0 6px; }
+  .count { font-size: 10px; font-weight: 500; color: #6b7688; background: #eef1f6; border: 1px solid #dde2ea; border-radius: 8px; padding: 0 6px; line-height: 16px; }
+  .inst-row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; border-bottom: 1px solid #f1f3f6; }
+  .inst-row svg { width: 15px; height: 15px; color: #6f7c90; }
+  .inst-copy { min-width: 0; flex: 1; }
+  .inst-copy strong { display: block; font-size: 12px; font-weight: 500; color: #253044; line-height: 1.35; }
+  .inst-copy span { font-size: 10.5px; color: #8a95a6; }
+  .pill { height: 20px; padding: 0 7px; border-radius: 10px; border: 1px solid #d7dde7; color: #6f7b8d; font-size: 10.5px; display: inline-flex; align-items: center; }
+  .constraints { margin-top: 14px; padding-top: 10px; border-top: 1px solid #e7ebf1; }
+  .con-row { border: 1px solid #e1e6ee; background: #f8fafc; border-radius: 4px; padding: 6px 8px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .con-row strong { font-size: 11.5px; font-weight: 600; color: #2b3648; }
+  .con-row span { font-size: 10.5px; color: #7b8799; }
+
+  /* Status bar */
+  .statusbar { height: 24px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; background: var(--chrome); border-top: 1px solid var(--border); font-size: 11px; color: #7e899a; }
+  .statusbar .right { display: flex; align-items: center; gap: 12px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #2f9e68; display: inline-block; margin-right: 4px; }
+  .layout-note { position: absolute; }
+</style>
+</head>
+<body>
+<div class="window">
+  <!-- Menu bar -->
+  <header class="menubar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.4 20.8 7.2v9.6L12 21.6 3.2 16.8V7.2L12 2.4Z" fill="#3871e1" fill-opacity=".2"/><path d="M12 3.5 19.5 7.8 12 12.2 4.5 7.8 12 3.5Z" fill="#3871e1"/><path d="M4.5 7.8 12 12.2v7.9l-7.5-3.85V7.8Z" fill="#3871e1" fill-opacity=".65"/><path d="M19.5 7.8v8.45L12 20.1v-7.9l7.5-4.4Z" fill="#3871e1" fill-opacity=".4"/></svg>
+      <span>3D2Everything</span>
+    </div>
+    <div class="menu">文件</div>
+    <div class="menu">编辑</div>
+    <div class="menu">视图</div>
+    <div class="menu">帮助</div>
+    <div class="spacer"></div>
+    <div class="menu-right">
+      <button class="icon-ghost" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><rect x="3.2" y="4.2" width="17.6" height="15.6" rx="2"/><path d="M15 4.4v15.2"/></svg></button>
+      <span class="project-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg>遥控车底盘</span>
+      <button class="icon-ghost" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.7 7.7 0 0 0 0-3l1.6-1.2-1.9-3.3-1.9.8a7.5 7.5 0 0 0-2.6-1.5L14.3 3h-4.6l-.3 2.3a7.5 7.5 0 0 0-2.6 1.5l-1.9-.8L3 9.3l1.6 1.2a7.7 7.7 0 0 0 0 3L3 14.7l1.9 3.3 1.9-.8a7.5 7.5 0 0 0 2.6 1.5l.3 2.3h4.6l.3-2.3a7.5 7.5 0 0 0 2.6-1.5l1.9.8 1.9-3.3-1.6-1.2Z"/></svg></button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- LEFT: project explorer, full height from menu bar to status bar -->
+    <aside class="explorer">
+      <div class="explorer-head">
+        <span>资源管理器</span>
+        <div class="explorer-head-actions">
+          <button class="icon-ghost" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+          <button class="icon-ghost" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <button class="icon-ghost" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11a8 8 0 0 0-13.5-4.6L4 9M4 4.5V9h4.5M4 13a8 8 0 0 0 13.5 4.6L20 15M20 19.5V15h-4.5"/></svg></button>
+        </div>
+      </div>
+      <div class="project-row">
+        <div class="select-box"><span>遥控车底盘</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+        <div class="root-path">根目录 C:\Users\sky\Documents\3D2Everything</div>
+      </div>
+      <div class="tree">
+        <div class="tree-row"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">遥控车底盘</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">assemblies</span><span class="tree-count">1</span></div>
+        <div class="tree-row selected" style="padding-left:32px"><svg class="chev right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.4 4 7.6l8 4.2 8-4.2-8-4.2Z"/><path d="m4 12 8 4.2 8-4.2M4 16.3l8 4.2 8-4.2"/></svg><span class="label">底盘总成.assembly.json</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">parts</span><span class="tree-count">5</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">drawings</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">exports</span><span class="tree-count">4</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">geometry</span><span class="tree-count">7</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 6.8a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V6.8Z"/></svg><span class="label">history</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3.5h8l4 4V20.5H6z"/><path d="M14 3.5v4h4"/></svg><span class="label">project.json</span></div>
+        <div class="tree-row" style="padding-left:16px"><svg class="chev right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg><svg class="ficon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3.5h8l4 4V20.5H6z"/><path d="M14 3.5v4h4"/></svg><span class="label">model.sculta</span></div>
+      </div>
+    </aside>
+
+    <!-- CENTER: ribbon (grouped tools) + tabs + viewport -->
+    <section class="center">
+      <div class="ribbon" role="toolbar" aria-label="模型工作台工具栏">
+        <div class="ribbon-group">
+          <div class="ribbon-label">约束</div>
+          <div class="ribbon-tools">
+            <button class="r-tool active" data-tip="面贴合" aria-label="面贴合">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 5.4v13.2h4.4V5.4H4.2Z"/><path d="M15.4 5.4v13.2h4.4V5.4h-4.4Z"/><path d="M8.6 12h6.8" stroke-dasharray="2 2"/></svg>
+            </button>
+            <button class="r-tool" data-tip="同轴" aria-label="同轴">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7.6"/><circle cx="12" cy="12" r="3.2"/><path d="M12 2.2v4.2M12 17.6v4.2M2.2 12h4.2M17.6 12h4.2"/></svg>
+            </button>
+            <button class="r-tool" data-tip="点重合" aria-label="点重合">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h6v6H4zM14 11.5h6v6h-6z"/><path d="M12 9.2v5.6M9.2 12h5.6"/><circle cx="12" cy="12" r="1.5"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="ribbon-group">
+          <div class="ribbon-label">视图</div>
+          <div class="ribbon-tools">
+            <button class="r-tool active" data-tip="显示参考网格" aria-label="显示参考网格">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/></svg>
+            </button>
+            <button class="r-tool active" data-tip="显示坐标轴" aria-label="显示坐标轴">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V5M5 19h12M5 19l9-9"/><path d="M5 5l-1.8 2.6M5 5l2.6 1.4M17 19l-2.6-1.8M17 19l-1.4-2.6"/></svg>
+            </button>
+            <button class="r-tool" data-tip="自动旋转" aria-label="自动旋转">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4.5v4.3h-4.3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="ribbon-group">
+          <div class="ribbon-label">面板</div>
+          <div class="ribbon-tools">
+            <button class="r-tool active demo-tip" data-tip="对象细节" aria-label="对象细节">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.2" width="17.6" height="15.6" rx="2"/><path d="M15 4.4v15.2"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabbar">
+        <div class="ed-tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.4 4 7.6l8 4.2 8-4.2-8-4.2Z"/><path d="m4 12 8 4.2 8-4.2M4 16.3l8 4.2 8-4.2"/></svg>底盘总成<span class="x">×</span></div>
+        <div class="ed-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg>舵机包络件<span class="x">×</span></div>
+      </div>
+
+      <div class="viewport">
+        <svg class="scene" viewBox="0 0 980 730" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0f3f8"/><stop offset="1" stop-color="#e7ebf2"/></linearGradient>
+            <linearGradient id="topFace" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9fb9dd"/><stop offset="1" stop-color="#7f9fca"/></linearGradient>
+            <linearGradient id="leftFace" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6c8cb8"/><stop offset="1" stop-color="#58779f"/></linearGradient>
+            <linearGradient id="sideFace" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b7ba6"/><stop offset="1" stop-color="#48678f"/></linearGradient>
+            <linearGradient id="plateTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a9c2e4"/><stop offset="1" stop-color="#86a5cf"/></linearGradient>
+          </defs>
+          <rect width="980" height="730" fill="url(#bg)"/>
+          <!-- Perspective grid floor -->
+          <g stroke="#c4cfde" stroke-width="1" opacity=".85">
+            <line x1="40" y1="500" x2="900" y2="390"/>
+            <line x1="90" y1="490" x2="910" y2="470"/>
+            <line x1="130" y1="520" x2="940" y2="545"/>
+            <line x1="60" y1="560" x2="880" y2="625"/>
+            <line x1="20" y1="620" x2="800" y2="700"/>
+            <line x1="210" y1="420" x2="120" y2="690"/>
+            <line x1="330" y1="405" x2="310" y2="690"/>
+            <line x1="450" y1="392" x2="500" y2="690"/>
+            <line x1="570" y1="378" x2="690" y2="680"/>
+            <line x1="690" y1="365" x2="870" y2="660"/>
+            <line x1="800" y1="355" x2="990" y2="620"/>
+          </g>
+          <!-- Axis gizmo -->
+          <g stroke-width="2.2" stroke-linecap="round">
+            <line x1="225" y1="430" x2="225" y2="355" stroke="#4b9bd8"/>
+            <line x1="225" y1="430" x2="170" y2="460" stroke="#d99b3c"/>
+            <line x1="225" y1="430" x2="285" y2="455" stroke="#60a878"/>
+          </g>
+          <g font-size="10" font-family="Segoe UI">
+            <text x="222" y="350" fill="#4b8dc2">Z</text>
+            <text x="160" y="468" fill="#c18b36">X</text>
+            <text x="290" y="462" fill="#569a6e">Y</text>
+          </g>
+          <!-- Assembly model (illustrative) -->
+          <g>
+            <!-- base plate -->
+            <polygon points="310,470 720,400 830,470 420,548" fill="url(#plateTop)"/>
+            <polygon points="310,470 420,548 420,572 310,494" fill="url(#leftFace)"/>
+            <polygon points="420,548 830,470 830,494 420,572" fill="url(#sideFace)"/>
+            <!-- tray block -->
+            <polygon points="410,420 560,395 630,430 480,458" fill="url(#topFace)"/>
+            <polygon points="410,420 480,458 480,500 410,462" fill="url(#leftFace)"/>
+            <polygon points="480,458 630,430 630,472 480,500" fill="url(#sideFace)"/>
+            <!-- motor housing -->
+            <polygon points="560,330 690,310 760,350 630,372" fill="url(#topFace)"/>
+            <polygon points="560,330 630,372 630,438 560,398" fill="url(#leftFace)"/>
+            <polygon points="630,372 760,350 760,416 630,438" fill="url(#sideFace)"/>
+            <!-- cylinder -->
+            <ellipse cx="735" cy="350" rx="42" ry="15" fill="#8aa8d0" stroke="#6d8fbb"/>
+            <path d="M693 350v66c0 8 19 15 42 15s42-7 42-15v-66" fill="url(#sideFace)"/>
+            <ellipse cx="735" cy="350" rx="42" ry="15" fill="url(#topFace)"/>
+            <!-- front left wheel -->
+            <ellipse cx="470" cy="458" rx="52" ry="76" transform="rotate(-10 470 458)" fill="#6b8dbd" stroke="#55759f" stroke-width="2"/>
+            <ellipse cx="470" cy="458" rx="24" ry="38" transform="rotate(-10 470 458)" fill="#4b6b98"/>
+            <!-- rear right wheel -->
+            <ellipse cx="775" cy="418" rx="44" ry="64" transform="rotate(-10 775 418)" fill="#6486b6" stroke="#52729c" stroke-width="2"/>
+            <ellipse cx="775" cy="418" rx="20" ry="31" transform="rotate(-10 775 418)" fill="#496896"/>
+            <!-- edge highlights -->
+            <polyline points="310,470 720,400 830,470 420,548 310,470" fill="none" stroke="#dbe7f7" stroke-width="1.3" opacity=".8"/>
+            <polyline points="560,330 690,310 760,350" fill="none" stroke="#e0ebf9" stroke-width="1.2" opacity=".75"/>
+          </g>
+        </svg>
+        <div class="vp-caption">
+          <strong>底盘总成</strong>
+          <span>Sculta ×7 · 7 个实例 · 4 个约束</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: detail inspector, full height from menu bar to status bar -->
+    <aside class="details">
+      <div class="tool-tabs">
+        <div class="tool-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h16M4 17h10"/></svg>属性</div>
+        <div class="tool-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg>建模</div>
+        <div class="tool-tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.4 4 7.6l8 4.2 8-4.2-8-4.2Z"/><path d="m4 12 8 4.2 8-4.2M4 16.3l8 4.2 8-4.2"/></svg>装配</div>
+        <div class="tool-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><path d="M16.5 13v7M13 16.5h7"/></svg>插件</div>
+        <button class="tool-collapse" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="4.2" width="17.6" height="15.6" rx="2"/><path d="M15 4.4v15.2"/></svg></button>
+      </div>
+      <div class="panel">
+        <div class="meta-row"><span>7 个实例 · 4 个约束</span><span class="tag">Sculta 几何</span></div>
+        <div class="add-row">
+          <div class="select-box"><span>底盘</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+          <button class="btn">添加实例</button>
+        </div>
+        <div class="section-title">实例 <span class="count">7</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>电池托盘</strong><span>电池托盘 · 2 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>电机包络件</strong><span>电机包络件 · 1 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>舵机包络件</strong><span>舵机包络件 · 1 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>驱动轮</strong><span>驱动轮 · 1 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>底盘</strong><span>底盘 · 3 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>驱动轮</strong><span>驱动轮 · 1 个约束</span></div><span class="pill">固定</span></div>
+        <div class="inst-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z"/><path d="M4 7.6 12 12l8-4.4M12 12v8.8"/></svg><div class="inst-copy"><strong>前轮轴</strong><span>前轮轴</span></div><span class="pill">固定</span></div>
+        <div class="constraints">
+          <div class="section-title">约束 <span class="count">4</span></div>
+          <div class="con-row"><strong>面贴合 偏移 12</strong><span>A 底盘 · 顶面　→　B 电池托盘 · 底面</span></div>
+          <div class="con-row"><strong>面贴合 偏移 22</strong><span>A 底盘 · 顶面　→　B 电机包络件 · 底面</span></div>
+          <div class="con-row"><strong>面贴合 偏移 21</strong><span>A 底盘 · 顶面　→　B 舵机包络件 · 底面</span></div>
+          <div class="con-row"><strong>同轴 偏移 0</strong><span>A 前轮轴 · 轮轴（X 轴）　→　B 驱动轮 · 轮轴（X 轴）</span></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="statusbar">
+    <div>遥控车底盘</div>
+    <div class="right"><span><span class="dot"></span>DSH 在线</span><span>7 个真实实例</span><span>v0.1.0</span></div>
+  </footer>
+</div>
+</body>
+</html>

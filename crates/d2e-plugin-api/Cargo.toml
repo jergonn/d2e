@@ -1,0 +1,14 @@
+[package]
+name = "d2e-plugin-api"
+version.workspace = true
+edition.workspace = true
+description = "Compiled-in plugin boundary and registry for 3D2Everything"
+license-file.workspace = true
+publish = false
+
+[dependencies]
+d2e-core = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

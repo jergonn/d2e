@@ -1,0 +1,12 @@
+[package]
+name = "d2e-core"
+version.workspace = true
+edition.workspace = true
+description = "Pure-Rust domain model, validated commands and JSON workspace persistence for 3D2Everything"
+license-file.workspace = true
+publish = false
+
+[dependencies]
+d2e-sculta = { path = "../d2e-sculta" }
+serde = { workspace = true }
+serde_json = { workspace = true }

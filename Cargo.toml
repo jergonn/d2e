@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/*",
+    "plugins/*",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license-file = "LICENSE"
+
+[workspace.dependencies]
+d2e-core = { path = "crates/d2e-core" }
+d2e-plugin-api = { path = "crates/d2e-plugin-api" }
+d2e-plugin-demo = { path = "plugins/d2e-plugin-demo" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.13.1", features = [] }
+tauri-build = { version = "2.8.1", features = [] }

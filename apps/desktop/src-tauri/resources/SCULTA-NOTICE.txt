@@ -1,0 +1,5 @@
+﻿Sculta v0.5.0 — https://github.com/wrong-nebula/sculta
+License: GPL-3.0-or-later. Full license text is in SCULTA-LICENSE.txt.
+Source archive SHA-256: 99af881e209b72d4fadd06d047e3b774b9e362570ac7c5f93041c22ee1a0a16c
+sculta.exe SHA-256: b8aa89542cb1985642fdb1d93ff48932fe3c32829485bf64a3ef63adf2c8e593
+Bundled unmodified as a separate executable; D2E invokes it as a child process.

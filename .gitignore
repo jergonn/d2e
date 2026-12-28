@@ -1,0 +1,34 @@
+# JavaScript dependencies and build output
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Rust build output (workspace target directory lives at the repo root)
+target/
+**/target/
+
+# The DSH bridge is published from its own repository, and release staging is local-only
+dsh-d2e/
+release-final/
+
+# Tauri generated schemas
+apps/desktop/src-tauri/gen/schemas/
+
+# Local environment and logs
+.tools/
+.env
+.env.*
+!.env.example
+*.log
+pnpm-debug.log*
+npm-debug.log*
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.openidea/
+.vscode/*
+!.vscode/extensions.json
+*.swp

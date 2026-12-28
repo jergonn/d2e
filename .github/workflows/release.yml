@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to release, for example v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    name: Build Windows release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Verify tag matches application version
+        shell: pwsh
+        run: |
+          $config = Get-Content -Raw -Encoding UTF8 apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json
+          if ("v$($config.version)" -ne $env:RELEASE_TAG) {
+            throw "Tag $env:RELEASE_TAG does not match tauri.conf.json version $($config.version). Bump the version before tagging."
+          }
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        run: pnpm build
+
+      - name: Run Rust tests
+        run: cargo test --workspace
+
+      - name: Build NSIS installer and desktop executable
+        run: pnpm desktop:build
+
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          $appDir = "dist/3D2Everything"
+          New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+          Copy-Item -LiteralPath "target/release/d2e-desktop.exe" -Destination "$appDir/d2e-desktop.exe"
+          if (Test-Path -LiteralPath "target/release/WebView2Loader.dll") {
+            Copy-Item -LiteralPath "target/release/WebView2Loader.dll" -Destination "$appDir/WebView2Loader.dll"
+          }
+          if (-not (Test-Path -LiteralPath "target/release/resources/sculta.exe")) {
+            throw "The bundled Sculta executable was not found in target/release/resources."
+          }
+          Copy-Item -LiteralPath "target/release/resources" -Destination "$appDir/resources" -Recurse
+          Copy-Item -LiteralPath "README.md","README.zh-CN.md","LICENSE" -Destination $appDir
+          Compress-Archive -Path $appDir -DestinationPath "dist/3D2Everything-windows-x64-portable.zip" -Force
+          $installer = Get-ChildItem -LiteralPath "target/release/bundle/nsis" -Filter "*-setup.exe" -File
+          if ($installer.Count -ne 1) {
+            throw "Expected exactly one NSIS installer, found $($installer.Count)."
+          }
+          Write-Output "Installer: $($installer[0].Name)"
+          Write-Output "Portable: dist/3D2Everything-windows-x64-portable.zip"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 3D2Everything ${{ env.RELEASE_TAG }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            target/release/bundle/nsis/*-setup.exe
+            dist/3D2Everything-windows-x64-portable.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

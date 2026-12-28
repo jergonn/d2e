@@ -1,0 +1,10 @@
+[package]
+name = "d2e-plugin-demo"
+version.workspace = true
+edition.workspace = true
+description = "First-party demo plugin proving the compiled-in contribution boundary"
+license-file.workspace = true
+publish = false
+
+[dependencies]
+d2e-plugin-api = { workspace = true }

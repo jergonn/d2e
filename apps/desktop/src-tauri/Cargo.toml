@@ -1,0 +1,32 @@
+[package]
+name = "d2e-desktop"
+version.workspace = true
+edition.workspace = true
+description = "Tauri 2 desktop host for 3D2Everything (Phase 0)"
+license-file.workspace = true
+publish = false
+
+[lib]
+name = "d2e_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "d2e-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+d2e-core = { workspace = true }
+d2e-plugin-api = { workspace = true }
+d2e-plugin-demo = { workspace = true }
+getrandom = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true }
+
+[features]
+# The Tauri CLI enables this for release builds so the bundled frontend is
+# served from assets embedded in the executable instead of the dev server.
+custom-protocol = ["tauri/custom-protocol"]

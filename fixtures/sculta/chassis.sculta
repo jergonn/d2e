@@ -1,0 +1,14 @@
+# chassis.sculta — hard-surface mounting plate for a small controller enclosure.
+# Sculta-Pipe (Z-up). Model units are millimetres; glTF export converts to metres.
+units("mm")
+
+# 96 x 58 mm plate with R8 corners and 4 mm thickness.
+outline = rect2d(96, 58, r=8, segs=10)
+
+# Two Ø6.4 mm mounting holes, centres 68 mm apart on the X axis.
+# Hole extremes (±37.2 mm) stay on the flat part of the long edges (which run
+# to ±40 mm), leaving 10.8 mm to the outer edges and 25.8 mm to the side edges.
+chassis = outline
+  | cut2d(circle2d(3.2, at=(-34, 0), segs=24))
+  | cut2d(circle2d(3.2, at=(34, 0), segs=24))
+  | extrude2d(0, 4)

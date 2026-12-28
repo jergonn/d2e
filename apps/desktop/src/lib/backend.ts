@@ -1,0 +1,210 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  AppSnapshot,
+  ConstraintKind,
+  DshStatus,
+  ExportFormat,
+  ExportResult,
+  ProjectTemplate,
+} from "./types";
+
+// All communication with the Rust host goes through these typed wrappers.
+// Components never call `invoke` directly and never mutate domain data.
+
+/**
+ * Read the snapshot already loaded at startup without rescanning disk.
+ */
+export function bootstrap(): Promise<AppSnapshot> {
+  if (!isTauri()) {
+    return Promise.reject(
+      new Error(
+        "未检测到 Tauri 桌面运行时。请使用 pnpm desktop:dev 打开桌面窗口；浏览器预览无法读取 Rust 状态。",
+      ),
+    );
+  }
+  return invoke<AppSnapshot>("bootstrap");
+}
+
+/** Rescan the projects root from disk and return the full UI snapshot. */
+export function refreshWorkspace(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("refresh_workspace");
+}
+
+/** Restore the previous persisted workspace state and return the new snapshot. */
+export function undoWorkspace(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("undo");
+}
+
+/** Re-apply the state undone by `undoWorkspace` and return the new snapshot. */
+export function redoWorkspace(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("redo");
+}
+
+/** Ask the Rust core to create a persisted project. Returns the new snapshot. */
+export function createProject(name: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("create_project", { name });
+}
+
+/**
+ * Create a project from a built-in template. `empty` keeps the original
+ * empty-skeleton behavior; `sampleAssembly` seeds the built-in 遥控车底盘
+ * example (five parts, one assembly, one constraint). Returns the new snapshot.
+ */
+export function createProjectFromTemplate(
+  name: string,
+  template: ProjectTemplate,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("create_project_from_template", { name, template });
+}
+
+/** Ask the Rust core to switch the active project. Returns the new snapshot. */
+export function switchProject(projectId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("switch_project", { projectId });
+}
+
+/** Ask the Rust core to create an (initially empty) part in the active project. */
+export function createPart(name: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("create_part", { name });
+}
+
+/** Ask the Rust core to create an assembly in the active project. */
+export function createAssembly(name: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("create_assembly", { name });
+}
+
+// ------------------------------------------------------- manual assembly loop
+// Every command returns the complete snapshot produced by the Rust solver.
+// Callers replace their snapshot with the resolved value (no optimistic edits)
+// and turn rejections into UI text with `describeBackendError`.
+
+/** Add an instance of a project part to an assembly. The first instance is fixed by Rust. */
+export function addAssemblyInstance(assemblyId: string, partId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("add_assembly_instance", { assemblyId, partId });
+}
+
+/** Remove an instance (and, in Rust, every constraint that references it). */
+export function removeAssemblyInstance(
+  assemblyId: string,
+  instanceId: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("remove_assembly_instance", { assemblyId, instanceId });
+}
+
+/** Set an instance's rigid transform: translation + quaternion (x, y, z, w). */
+export function setInstanceTransform(
+  assemblyId: string,
+  instanceId: string,
+  translation: [number, number, number],
+  rotation: [number, number, number, number],
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("set_instance_transform", {
+    assemblyId,
+    instanceId,
+    translation,
+    rotation,
+  });
+}
+
+/** Mark an instance as a solver root (fixed) or as a solvable child. */
+export function setInstanceFixed(
+  assemblyId: string,
+  instanceId: string,
+  fixed: boolean,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("set_instance_fixed", { assemblyId, instanceId, fixed });
+}
+
+export interface AddAssemblyConstraintInput {
+  assemblyId: string;
+  kind: ConstraintKind;
+  aInstanceId: string;
+  aAnchorId: string;
+  bInstanceId: string;
+  bAnchorId: string;
+  offset: number;
+}
+
+/** Add an anchor-based constraint; Rust solves before committing it. */
+export function addAssemblyConstraint(input: AddAssemblyConstraintInput): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("add_assembly_constraint", {
+    assemblyId: input.assemblyId,
+    kind: input.kind,
+    aInstanceId: input.aInstanceId,
+    aAnchorId: input.aAnchorId,
+    bInstanceId: input.bInstanceId,
+    bAnchorId: input.bAnchorId,
+    offset: input.offset,
+  });
+}
+
+/** Remove a constraint. Rust leaves the current transforms where they are. */
+export function removeAssemblyConstraint(
+  assemblyId: string,
+  constraintId: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("remove_assembly_constraint", { assemblyId, constraintId });
+}
+
+// ------------------------------------------------------------------ Sculta
+// Geometry pipeline (docs/sculta-app-contract.md). The recipe is saved by
+// `generate_part_geometry` before evaluation; `export_part_geometry` always
+// exports the saved recipe, never the caller's unsaved editor text.
+
+/** Read `model.sculta` for a part. Resolves to "" when the part has no recipe yet. */
+export function loadPartScript(partId: string): Promise<string> {
+  return invoke<string>("load_part_script", { partId });
+}
+
+/**
+ * Run Sculta on `script` for a part. On success Rust writes the recipe, GLB,
+ * preview and metadata atomically and returns a fresh snapshot to install.
+ */
+export function generatePartGeometry(partId: string, script: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("generate_part_geometry", { partId, script });
+}
+
+/**
+ * Raw GLB bytes (JSON number array) of the part's current geometry view.
+ * Convert to a `Uint8Array` / `ArrayBuffer` before handing them to GLTFLoader.
+ */
+export function readPartGlb(partId: string): Promise<number[]> {
+  return invoke<number[]>("read_part_glb", { partId });
+}
+
+/** Export the part's saved recipe as STL or 3MF into the project's `exports/` folder. */
+export function exportPartGeometry(partId: string, format: ExportFormat): Promise<ExportResult> {
+  if (format !== "stl" && format !== "3mf") {
+    return Promise.reject(new Error(`不支持的导出格式：${String(format)}`));
+  }
+  return invoke<ExportResult>("export_part_geometry", { partId, format });
+}
+
+// ------------------------------------------------------------------ DSH bridge
+// The desktop app only reports whether the external DSH plugin is reachable.
+// Models, API keys and conversations live in DSH, never in this frontend.
+
+/**
+ * Read the live plugin heartbeat. Callers treat a rejection as "not
+ * connected"; the status indicator never surfaces the error text.
+ */
+export function getDshStatus(): Promise<DshStatus> {
+  return invoke<DshStatus>("get_dsh_status");
+}
+
+/**
+ * Turn whatever a rejected command threw into a user-facing message.
+ * Domain errors arrive as `{ code, message }`; transport errors may be strings
+ * or `Error` objects.
+ */
+export function describeBackendError(error: unknown): string {
+  if (typeof error === "string" && error.trim() !== "") {
+    return error;
+  }
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim() !== "") {
+      return message;
+    }
+  }
+  return "操作失败：桌面后端返回了无法识别的响应。";
+}

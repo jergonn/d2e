@@ -24,7 +24,7 @@
 There is no chat panel, model provider setting or API key inside d2e.
 
 <p align="center">
-  <img src="docs/assets/d2e-new-project-result.png" width="900" alt="3D2Everything showing a real Sculta assembly with instances, constraints and DSH online">
+  <img src="docs/assets/d2e-race-car-assembly.png" width="900" alt="3D2Everything showing a 30-instance race car assembly with real Sculta geometry">
 </p>
 
 ## Contents

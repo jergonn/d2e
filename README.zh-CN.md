@@ -24,7 +24,7 @@
 d2e 内部没有聊天面板、模型提供商设置或 API Key。
 
 <p align="center">
-  <img src="docs/assets/d2e-new-project-result.png" width="900" alt="3D2Everything 展示真实的 Sculta 装配体、实例、约束和 DSH 在线状态">
+  <img src="docs/assets/d2e-race-car-assembly.png" width="900" alt="3D2Everything 展示包含 30 个实例、带真实 Sculta 几何的旋风冲锋赛车装配体">
 </p>
 
 ## 目录

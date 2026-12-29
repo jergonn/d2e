@@ -62,7 +62,7 @@ without deleting files. Geometry views belong to the active project.
 | `load_part_script` | `{ partId }` | `string` — script text, or `""` if the part has no `model.sculta` yet |
 | `generate_part_geometry` | `{ partId, script }` | `AppSnapshot` |
 | `read_part_glb` | `{ partId }` | `number[]` raw GLB bytes (bounded, e.g. max 64 MiB) |
-| `export_part_geometry` | `{ partId, format: "stl" \| "3mf" }` | `{ format, path, relativePath, bytes }` |
+| `export_part_geometry` | `{ partId, format: "step" \| "glb" \| "stl" \| "3mf" \| "pdf" \| "svg" \| "dxf", destination?: string }` | `{ format, path, relativePath, bytes }` |
 
 New typed errors include `sculta_not_available`, `sculta_evaluation_failed`,
 `sculta_invalid_geometry`, `part_geometry_not_found`, `invalid_sculta_script`,
@@ -98,11 +98,13 @@ New typed errors include `sculta_not_available`, `sculta_evaluation_failed`,
   project; missing metadata/file -> `part_geometry_not_found` (or an export
   error). It never launches Sculta.
 - `export_part_geometry` uses the saved `model.sculta` (not unsaved editor
-  text) and runs Sculta with `--scene --no-fs --out` to
-  `exports/<sanitized part name>.<ext>`; verify the file exists and is
-  non-empty. It returns absolute `path`, project-relative `relativePath`, and
-  byte count. Do not require `geometry.json` to exist for export. Reject
-  unknown formats.
+  text) and runs Sculta with `--scene --no-fs --out` to the chosen destination
+  folder, or to `exports/<sanitized part name>.<ext>` when no destination is
+  supplied; verify the file exists and is non-empty. It returns absolute
+  `path`, project-relative `relativePath` for the default folder (or just the
+  file name for a custom folder), and byte count. A custom destination must be
+  an absolute folder path; missing folders are created. Do not require
+  `geometry.json` to exist for export. Reject unknown formats.
 
 ## Bundling Sculta
 
@@ -152,9 +154,16 @@ New typed errors include `sculta_not_available`, `sculta_evaluation_failed`,
 
 ## Out of scope / verification
 
-- No AI tool call loop in this iteration, no background file watcher, no live
-  GLB texture/material fidelity beyond what GLTFLoader renders, no STEP.
+- No AI tool call loop in this iteration, no background file watcher, and no
+  live GLB texture/material fidelity beyond what GLTFLoader renders. STEP is
+  supported as AP214 polyhedral B-Rep for parts and placed assemblies. It is
+  reference geometry rather than a native parametric CAD feature model; solid
+  modeling features and smooth CAD surfaces must be rebuilt in the target CAD
+  system when feature-level editing is required. PDF/SVG/DXF four-view
+  engineering drawings are supported as reference drawings with overall
+  dimensions and a title block; tolerances, GD&T, BOM and production approval
+  remain out of scope.
 - Verify with temp project folders + the real Sculta binary in Rust tests, and
   in the release app: run the chassis script for `底盘`, see the real GLB in
-  the part tab and in an assembly instance, export STL and 3MF and check the
-  files are non-empty.
+  the part tab and in an assembly instance, export STEP, GLB, STL and 3MF, then
+  export a project delivery ZIP and verify its files.

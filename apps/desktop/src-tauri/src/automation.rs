@@ -695,6 +695,7 @@ enum Route {
     LoadScript,
     GenerateGeometry,
     ExportGeometry,
+    ExportProject,
 }
 
 impl Route {
@@ -720,6 +721,7 @@ impl Route {
             "/v1/parts/script" => Self::LoadScript,
             "/v1/parts/geometry/generate" => Self::GenerateGeometry,
             "/v1/parts/geometry/export" => Self::ExportGeometry,
+            "/v1/projects/export" => Self::ExportProject,
             _ => return None,
         })
     }
@@ -902,6 +904,18 @@ impl Route {
                 ))?;
                 to_value(&export)
             }
+            Self::ExportProject => {
+                // Like part export, the job pins the selected project's paths;
+                // no workspace lock is held while Sculta runs and the ZIP is built.
+                let export = tauri::async_runtime::block_on(state.export_project_bundle_scoped(
+                    project_id,
+                    || {
+                        let body: ProjectExportBody = parse_body_value(body)?;
+                        Ok(body.formats)
+                    },
+                ))?;
+                to_value(&export)
+            }
         }
     }
 }
@@ -997,6 +1011,12 @@ struct ScriptBody {
 struct ExportBody {
     part_id: String,
     format: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectExportBody {
+    formats: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

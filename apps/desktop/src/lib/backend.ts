@@ -5,6 +5,7 @@ import type {
   DshStatus,
   ExportFormat,
   ExportResult,
+  ProjectExportResult,
   ProjectTemplate,
 } from "./types";
 
@@ -23,6 +24,17 @@ export function bootstrap(): Promise<AppSnapshot> {
     );
   }
   return invoke<AppSnapshot>("bootstrap");
+}
+
+/**
+ * Show the main window after the first startup frame has painted. The Tauri
+ * window is created hidden so WebView2's blank white surface is never shown.
+ */
+export function revealMainWindow(): Promise<void> {
+  if (!isTauri()) {
+    return Promise.resolve();
+  }
+  return invoke<void>("reveal_main_window");
 }
 
 /** Rescan the projects root from disk and return the full UI snapshot. */
@@ -197,12 +209,115 @@ export function readPartGlb(partId: string): Promise<number[]> {
   return invoke<number[]>("read_part_glb", { partId });
 }
 
-/** Export the part's saved recipe as STL or 3MF into the project's `exports/` folder. */
-export function exportPartGeometry(partId: string, format: ExportFormat): Promise<ExportResult> {
-  if (format !== "stl" && format !== "3mf") {
+const EXPORT_FORMATS: readonly ExportFormat[] = [
+  "step",
+  "glb",
+  "stl",
+  "3mf",
+  "pdf",
+  "svg",
+  "dxf",
+];
+
+/** Export the part's saved recipe to the project `exports/` folder or a chosen destination. */
+export function exportPartGeometry(
+  partId: string,
+  format: ExportFormat,
+  destination?: string | null,
+): Promise<ExportResult> {
+  if (!EXPORT_FORMATS.includes(format)) {
     return Promise.reject(new Error(`不支持的导出格式：${String(format)}`));
   }
-  return invoke<ExportResult>("export_part_geometry", { partId, format });
+  return invoke<ExportResult>("export_part_geometry", {
+    partId,
+    format,
+    destination: destination ?? null,
+  });
+}
+
+/**
+ * Export the active project as a single delivery ZIP. STEP and GLB include
+ * placed assembly files in addition to the per-part files; STL and 3MF are
+ * exported per part.
+ */
+export function exportProjectBundle(
+  formats: ExportFormat[],
+  destination?: string | null,
+): Promise<ProjectExportResult> {
+  const unique = EXPORT_FORMATS.filter((format) => formats.includes(format));
+  if (unique.length === 0) {
+    return Promise.reject(new Error("请至少选择一种导出格式。"));
+  }
+  return invoke<ProjectExportResult>("export_project_bundle", {
+    formats: unique,
+    destination: destination ?? null,
+  });
+}
+
+/**
+ * Open the native folder picker for an export destination. The initial folder
+ * is the project's `exports/` directory unless a previous destination is
+ * provided.
+ */
+export function pickExportFolder(
+  projectId: string,
+  initialDir?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_folder", {
+    projectId,
+    initialDir: initialDir ?? null,
+  });
+}
+
+// ------------------------------------------------------------ project tree
+
+/** Create an empty folder under a project directory. Returns a new snapshot. */
+export function createProjectFolder(
+  parentPath: string,
+  name: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("create_project_folder", { parentPath, name });
+}
+
+/** Rename an unmanaged file or folder. Returns a new snapshot. */
+export function renameProjectEntry(
+  path: string,
+  newName: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("rename_project_entry", { path, newName });
+}
+
+/** Delete an unmanaged file or folder. Returns a new snapshot. */
+export function deleteProjectEntry(path: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("delete_project_entry", { path });
+}
+
+/** Rename a part, its folder and its geometry folder. Returns a new snapshot. */
+export function renamePart(partId: string, name: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("rename_part", { partId, name });
+}
+
+/** Delete an unreferenced part and its geometry. Returns a new snapshot. */
+export function deletePart(partId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("delete_part", { partId });
+}
+
+/** Rename an assembly and its file. Returns a new snapshot. */
+export function renameAssembly(
+  assemblyId: string,
+  name: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("rename_assembly", { assemblyId, name });
+}
+
+/** Delete an assembly and its file. Returns a new snapshot. */
+export function deleteAssembly(assemblyId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("delete_assembly", { assemblyId });
+}
+
+/** Open the containing folder of a project entry in the OS file manager. */
+export function revealProjectEntry(path: string): Promise<void> {
+  return invoke<void>("reveal_project_entry", { path });
 }
 
 // ------------------------------------------------------------------ DSH bridge

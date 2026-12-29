@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Explorer from "./components/Explorer";
+import ExportDialog from "./components/ExportDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import TopChrome, {
@@ -15,14 +16,23 @@ import {
   bootstrap,
   createAssembly,
   createPart,
+  createProjectFolder,
   createProjectFromTemplate,
+  deleteAssembly,
+  deletePart,
+  deleteProjectEntry,
   describeBackendError,
   exportPartGeometry,
+  exportProjectBundle,
   generatePartGeometry,
   getDshStatus,
   loadPartScript,
   pickProjectsRoot,
   refreshWorkspace,
+  renameAssembly,
+  renamePart,
+  renameProjectEntry,
+  revealProjectEntry,
   setProjectsRoot,
   setInstanceTransform,
   switchProject,
@@ -42,6 +52,7 @@ import type {
   ExportFormat,
   ExportResult,
   PartGeometryView,
+  ProjectExportResult,
   ProjectTemplate,
 } from "./lib/types";
 import {
@@ -138,9 +149,11 @@ export default function App() {
   });
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const creatingProjectRef = useRef(false);
   const [changingRoot, setChangingRoot] = useState(false);
+  const [treeBusy, setTreeBusy] = useState(false);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const [creatingAsset, setCreatingAsset] = useState<AssetKind | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -195,6 +208,7 @@ export default function App() {
   const busy =
     creatingProject ||
     changingRoot ||
+    treeBusy ||
     switchingTo !== null ||
     creatingAsset !== null ||
     assemblyBusy ||
@@ -527,7 +541,11 @@ export default function App() {
   );
 
   const exportGeometryForPart = useCallback(
-    async (partId: string, format: ExportFormat): Promise<ExportResult> => {
+    async (
+      partId: string,
+      format: ExportFormat,
+      destination?: string | null,
+    ): Promise<ExportResult> => {
       if (scultaBusyRef.current) {
         throw new Error("已有 Sculta 任务正在运行，请稍候再试。");
       }
@@ -536,7 +554,44 @@ export default function App() {
       }
       scultaBusyRef.current = true;
       try {
-        return await exportPartGeometry(partId, format);
+        const result = await exportPartGeometry(partId, format, destination);
+        try {
+          // Reflect the new file in the Explorer without turning a successful
+          // export into an error if the follow-up refresh fails.
+          setSnapshot(await refreshWorkspace());
+        } catch {
+          // The export itself succeeded and its path is returned below.
+        }
+        return result;
+      } catch (error) {
+        throw new Error(describeBackendError(error));
+      } finally {
+        scultaBusyRef.current = false;
+      }
+    },
+    [],
+  );
+
+  const exportProjectForDialog = useCallback(
+    async (
+      formats: ExportFormat[],
+      destination?: string | null,
+    ): Promise<ProjectExportResult> => {
+      if (scultaBusyRef.current) {
+        throw new Error("已有 Sculta 任务正在运行，请稍候再试。");
+      }
+      if (assemblyBusyRef.current || refreshInFlightRef.current) {
+        throw new Error("正在处理其他项目操作，请稍候再试。");
+      }
+      scultaBusyRef.current = true;
+      try {
+        const result = await exportProjectBundle(formats, destination);
+        try {
+          setSnapshot(await refreshWorkspace());
+        } catch {
+          // The ZIP already exists; expose its path in the dialog regardless.
+        }
+        return result;
       } catch (error) {
         throw new Error(describeBackendError(error));
       } finally {
@@ -560,6 +615,7 @@ export default function App() {
   const resetWorkspace = useCallback(() => {
     setTabs([]);
     setActiveTabId(null);
+    setExportDialogOpen(false);
     setCreateRequest(null);
     setAssetError(null);
     setProjectError(null);
@@ -570,6 +626,43 @@ export default function App() {
     setConstraintDraft(null);
     setConstraintFeedback(null);
   }, []);
+
+  /**
+   * Install a fresh snapshot returned by a mutation or refresh and keep only
+   * tabs whose entities still exist. A project change resets the workspace
+   * chrome through resetWorkspace.
+   */
+  const installWorkspaceSnapshot = (next: AppSnapshot): void => {
+    if (snapshot === null) {
+      setSnapshot(next);
+      return;
+    }
+    const projectChanged = next.activeProjectId !== snapshot.activeProjectId;
+    setSnapshot(next);
+    if (projectChanged) {
+      resetWorkspace();
+      return;
+    }
+    const remainingTabs = tabs.filter(
+      (tab) =>
+        tab.projectId === next.activeProjectId &&
+        snapshotHasEntity(next, tab.projectId, tab.kind, tab.itemId),
+    );
+    const removedCount = tabs.length - remainingTabs.length;
+    if (removedCount === 0) {
+      return;
+    }
+    setTabs(remainingTabs);
+    if (activeTabId !== null && !remainingTabs.some((tab) => tab.id === activeTabId)) {
+      const fallback = remainingTabs[remainingTabs.length - 1] ?? null;
+      setActiveTabId(fallback?.id ?? null);
+      if (fallback && fallback.projectId === next.activeProjectId) {
+        setRightTool(preferredToolFor(fallback.kind, fallback.itemId, next.geometries ?? []));
+      }
+      setInstanceSelection(null);
+    }
+    setRefreshNotice(`已关闭 ${removedCount} 个在磁盘上已不存在的文件标签页。`);
+  };
 
   const handleCreateProject = async (
     name: string,
@@ -787,33 +880,7 @@ export default function App() {
     setRefreshNotice(null);
     try {
       const next = await refreshWorkspace();
-      const projectChanged = next.activeProjectId !== snapshot.activeProjectId;
-      setSnapshot(next);
-      if (projectChanged) {
-        // Another project became active (e.g. session edited externally).
-        resetWorkspace();
-        return true;
-      }
-      const remainingTabs = tabs.filter(
-        (tab) =>
-          tab.projectId === next.activeProjectId &&
-          snapshotHasEntity(next, tab.projectId, tab.kind, tab.itemId),
-      );
-      const removedCount = tabs.length - remainingTabs.length;
-      if (removedCount > 0) {
-        setTabs(remainingTabs);
-        if (activeTabId !== null && !remainingTabs.some((tab) => tab.id === activeTabId)) {
-          const fallback = remainingTabs[remainingTabs.length - 1] ?? null;
-          setActiveTabId(fallback?.id ?? null);
-          if (fallback && fallback.projectId === next.activeProjectId) {
-            setRightTool(preferredToolFor(fallback.kind, fallback.itemId, next.geometries ?? []));
-          }
-          setInstanceSelection(null);
-        }
-        setRefreshNotice(
-          `已关闭 ${removedCount} 个在磁盘上已不存在的文件标签页。`,
-        );
-      }
+      installWorkspaceSnapshot(next);
       return true;
     } catch (error) {
       setRefreshError(describeBackendError(error));
@@ -821,6 +888,68 @@ export default function App() {
     } finally {
       refreshInFlightRef.current = false;
       setRefreshing(false);
+    }
+  };
+
+  /** Run one project-tree mutation and install its returned snapshot. */
+  const runTreeOperation = async (
+    operation: () => Promise<AppSnapshot>,
+  ): Promise<string | null> => {
+    if (snapshot === null || busy) {
+      return "当前无法执行该操作，请稍候再试。";
+    }
+    if (
+      scultaBusyRef.current ||
+      assemblyBusyRef.current ||
+      refreshInFlightRef.current
+    ) {
+      return "正在处理其他项目操作，请稍候再试。";
+    }
+    setTreeBusy(true);
+    setRefreshNotice(null);
+    try {
+      const next = await operation();
+      installWorkspaceSnapshot(next);
+      return null;
+    } catch (error) {
+      return describeBackendError(error);
+    } finally {
+      setTreeBusy(false);
+    }
+  };
+
+  const handleCreateFolder = (parentPath: string, name: string): Promise<string | null> =>
+    runTreeOperation(() => createProjectFolder(parentPath, name));
+
+  const handleRenameEntry = (path: string, newName: string): Promise<string | null> =>
+    runTreeOperation(() => renameProjectEntry(path, newName));
+
+  const handleDeleteEntry = (path: string): Promise<string | null> =>
+    runTreeOperation(() => deleteProjectEntry(path));
+
+  const handleRenamePart = (partId: string, name: string): Promise<string | null> =>
+    runTreeOperation(() => renamePart(partId, name));
+
+  const handleDeletePart = (partId: string): Promise<string | null> =>
+    runTreeOperation(() => deletePart(partId));
+
+  const handleRenameAssembly = (
+    assemblyId: string,
+    name: string,
+  ): Promise<string | null> =>
+    runTreeOperation(() => renameAssembly(assemblyId, name));
+
+  const handleDeleteAssembly = (assemblyId: string): Promise<string | null> =>
+    runTreeOperation(() => deleteAssembly(assemblyId));
+
+  const handleRevealEntry = async (path: string): Promise<void> => {
+    if (snapshot === null) {
+      return;
+    }
+    try {
+      await revealProjectEntry(path);
+    } catch (error) {
+      setRefreshError(describeBackendError(error));
     }
   };
 
@@ -1045,6 +1174,14 @@ export default function App() {
     setNewProjectOpen(true);
   }, [busy, explorerVisible]);
 
+  const handleOpenExport = useCallback(() => {
+    setOpenMenu(null);
+    if (busy || scultaBusyRef.current || activeProject === null) {
+      return;
+    }
+    setExportDialogOpen(true);
+  }, [busy, activeProject]);
+
   const handleSelectToolByIndex = useCallback((index: 0 | 1 | 2 | 3) => {
     const toolIds: RightTool[] = ["properties", "model", "assembly", "plugins"];
     setDetailsVisible(true);
@@ -1061,7 +1198,7 @@ export default function App() {
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       // Modal dialogs own their own keyboard handling (Esc, Tab, Enter).
-      if (draftSettings !== null || newProjectOpen) {
+      if (draftSettings !== null || newProjectOpen || exportDialogOpen) {
         return;
       }
       const target = event.target;
@@ -1161,6 +1298,7 @@ export default function App() {
     snapshot,
     draftSettings,
     newProjectOpen,
+    exportDialogOpen,
     openMenu,
     constraintDraft,
     settings.shortcutOverrides,
@@ -1267,6 +1405,10 @@ export default function App() {
     activeItem?.kind === "part"
       ? (geometries.find((entry) => entry.partId === activeItem.id) ?? null)
       : null;
+  const activePartForExport =
+    activeItem?.kind === "part"
+      ? (parts.find((entry) => entry.id === activeItem.id) ?? null)
+      : null;
   const assemblyRealGeometryCount =
     activeItem?.kind === "assembly" && activeItem.assembly !== null
       ? activeItem.assembly.instances.filter((instance) =>
@@ -1292,6 +1434,7 @@ export default function App() {
         projectName={activeProject ? activeProject.name : null}
         busy={busy}
         canCreateAsset={activeProject !== null}
+        canExport={activeProject !== null}
         canCloseTab={activeTab !== null}
         explorerVisible={explorerVisible}
         detailsVisible={detailsVisible}
@@ -1300,6 +1443,7 @@ export default function App() {
         onUndo={() => void runHistoryCommand("undo")}
         onRedo={() => void runHistoryCommand("redo")}
         onRefresh={() => void handleRefreshWorkspace()}
+        onOpenExport={handleOpenExport}
         onOpenProject={handleOpenProject}
         onCloseActiveTab={closeActiveTab}
         onToggleView={toggleViewSetting}
@@ -1336,6 +1480,15 @@ export default function App() {
               onOpenNewProject={() => requestCreate("project")}
               onSwitchProject={handleSwitchProject}
               onCreateAsset={handleCreateAsset}
+              onCreateFolder={handleCreateFolder}
+              onRenameEntry={handleRenameEntry}
+              onDeleteEntry={handleDeleteEntry}
+              onRenamePart={handleRenamePart}
+              onDeletePart={handleDeletePart}
+              onRenameAssembly={handleRenameAssembly}
+              onDeleteAssembly={handleDeleteAssembly}
+              onRevealEntry={handleRevealEntry}
+              onNotify={setRefreshNotice}
               onDismissAssetError={dismissAssetError}
               onDismissRefreshError={dismissRefreshError}
             />
@@ -1456,6 +1609,19 @@ export default function App() {
           onDismissError={dismissProjectError}
           onCancel={handleCancelNewProject}
           onCreate={handleCreateProject}
+        />
+      ) : null}
+
+      {exportDialogOpen && activeProject !== null ? (
+        <ExportDialog
+          project={activeProject}
+          geometries={geometries}
+          activePart={activePartForExport}
+          activePartGeometry={activeGeometry}
+          busy={busy || refreshing}
+          onCancel={() => setExportDialogOpen(false)}
+          onExportPart={exportGeometryForPart}
+          onExportProject={exportProjectForDialog}
         />
       ) : null}
     </div>

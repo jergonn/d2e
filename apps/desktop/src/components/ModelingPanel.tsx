@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeBackendError } from "../lib/backend";
+import { loadExportDestination } from "../lib/exportDestination";
 import type {
   ExportFormat,
   ExportResult,
@@ -342,7 +343,9 @@ export default function ModelingPanel({
     setExportError(null);
     setExportResult(null);
     try {
-      const result = await exportGeometry(targetPartId, format);
+      const destination =
+        projectId !== null ? loadExportDestination(projectId) : null;
+      const result = await exportGeometry(targetPartId, format, destination);
       if (currentPartIdRef.current === targetPartId) {
         setExportResult(result);
       }
@@ -613,39 +616,29 @@ export default function ModelingPanel({
           <section className="sculta-section" aria-label="导出几何">
             <h3 className="prop-section-title">导出</h3>
             <div className="sculta-actions">
-              <button
-                type="button"
-                className="secondary-button sculta-export"
-                onClick={() => void handleExport("stl")}
-                disabled={!canExport}
-              >
-                {exporting === "stl" ? (
-                  <>
-                    <span className="mini-spinner" aria-hidden="true" />
-                    <span>导出中…</span>
-                  </>
-                ) : (
-                  "导出 STL"
-                )}
-              </button>
-              <button
-                type="button"
-                className="secondary-button sculta-export"
-                onClick={() => void handleExport("3mf")}
-                disabled={!canExport}
-              >
-                {exporting === "3mf" ? (
-                  <>
-                    <span className="mini-spinner" aria-hidden="true" />
-                    <span>导出中…</span>
-                  </>
-                ) : (
-                  "导出 3MF"
-                )}
-              </button>
+              {(["step", "glb", "stl", "3mf"] as const).map((format) => (
+                <button
+                  key={format}
+                  type="button"
+                  className="secondary-button sculta-export"
+                  onClick={() => void handleExport(format)}
+                  disabled={!canExport}
+                  title={`将当前零件导出为 ${format.toUpperCase()}，写入项目 exports/ 目录`}
+                >
+                  {exporting === format ? (
+                    <>
+                      <span className="mini-spinner" aria-hidden="true" />
+                      <span>导出中…</span>
+                    </>
+                  ) : (
+                    `导出 ${format.toUpperCase()}`
+                  )}
+                </button>
+              ))}
             </div>
             <p className="sculta-hint">
-              导出使用已保存的 model.sculta（不是编辑器中尚未运行的文本），文件写入项目 exports/ 目录。
+              导出使用已保存的 model.sculta（不是编辑器中尚未运行的文本）。默认写入项目
+              exports/；在“文件 → 导出项目或零件…”里选择的文件夹也会用于这里的快捷导出。
             </p>
             {exportError !== null ? (
               <div className="sculta-error" role="alert">
@@ -667,7 +660,7 @@ export default function ModelingPanel({
                     {exportResult.path}
                   </code>
                   <span className="sculta-export-rel">
-                    项目相对路径：{exportResult.relativePath}
+                    文件：{exportResult.relativePath}
                   </span>
                 </div>
               </div>

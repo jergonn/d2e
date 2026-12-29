@@ -37,7 +37,8 @@ pub const PART_SCRIPT_FILE_NAME: &str = "model.sculta";
 /// Project subdirectory that owns generated geometry artifacts.
 pub const GEOMETRY_DIR_NAME: &str = "geometry";
 
-/// Project subdirectory that receives STL/3MF exports.
+/// Project subdirectory that receives exported artifacts (STL, 3MF, GLB, STEP,
+/// delivery packages).
 pub const EXPORTS_DIR_NAME: &str = "exports";
 
 /// Host-owned, versioned metadata file inside `geometry/<folder>/`.
@@ -145,27 +146,43 @@ pub struct PartExportJob {
     pub relative_path: String,
 }
 
-/// Container formats offered for `export_part_geometry`.
+/// Container formats offered for single-part and delivery exports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeometryExportFormat {
+    Step,
+    Glb,
     Stl,
     ThreeMf,
+    Pdf,
+    Svg,
+    Dxf,
 }
 
 impl GeometryExportFormat {
-    /// Parse the wire format (`stl` or `3mf`), case-insensitively.
+    /// Parse the wire format (`step`/`stp`, `glb`, `stl` or `3mf`),
+    /// case-insensitively.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "step" | "stp" => Some(Self::Step),
+            "glb" => Some(Self::Glb),
             "stl" => Some(Self::Stl),
             "3mf" => Some(Self::ThreeMf),
+            "pdf" => Some(Self::Pdf),
+            "svg" => Some(Self::Svg),
+            "dxf" => Some(Self::Dxf),
             _ => None,
         }
     }
 
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Step => "step",
+            Self::Glb => "glb",
             Self::Stl => "stl",
             Self::ThreeMf => "3mf",
+            Self::Pdf => "pdf",
+            Self::Svg => "svg",
+            Self::Dxf => "dxf",
         }
     }
 
@@ -173,15 +190,35 @@ impl GeometryExportFormat {
         self.as_str()
     }
 
-    const fn sculta_format(self) -> ScultaExportFormat {
+    pub(crate) fn sculta_format(self) -> ScultaExportFormat {
         match self {
+            Self::Step => ScultaExportFormat::Step,
+            Self::Glb => ScultaExportFormat::Glb,
             Self::Stl => ScultaExportFormat::Stl,
             Self::ThreeMf => ScultaExportFormat::ThreeMf,
+            Self::Pdf | Self::Svg | Self::Dxf => {
+                unreachable!("drawing formats are exported through Sculta::draw")
+            }
+        }
+    }
+
+    /// Engineering-drawing formats use Sculta's `draw` command; the other
+    /// variants use `eval --out`.
+    pub(crate) const fn is_drawing(self) -> bool {
+        matches!(self, Self::Pdf | Self::Svg | Self::Dxf)
+    }
+
+    pub(crate) const fn drawing_format(self) -> Option<d2e_sculta::DrawingFormat> {
+        match self {
+            Self::Pdf => Some(d2e_sculta::DrawingFormat::Pdf),
+            Self::Svg => Some(d2e_sculta::DrawingFormat::Svg),
+            Self::Dxf => Some(d2e_sculta::DrawingFormat::Dxf),
+            _ => None,
         }
     }
 }
 
-/// Result of a verified STL/3MF export, serialized as
+/// Result of a verified export, serialized as
 /// `{ format, path, relativePath, bytes }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,7 +473,7 @@ fn map_generation_error(error: &ScultaError, binary: &Path) -> CoreError {
     }
 }
 
-fn map_export_error(error: &ScultaError, binary: &Path) -> CoreError {
+pub(crate) fn map_export_error(error: &ScultaError, binary: &Path) -> CoreError {
     match error {
         ScultaError::BinaryNotConfigured | ScultaError::BinaryNotFound { .. } => {
             not_available(binary, None)
@@ -593,27 +630,40 @@ pub fn run_part_export(job: &PartExportJob, binary: &Path) -> Result<GeometryExp
         ))
     })?;
     let sculta = Sculta::new(binary);
-    let report = sculta
-        .export(
-            &job.target.script_path,
-            job.format.sculta_format(),
-            &job.output_path,
-        )
-        .map_err(|error| map_export_error(&error, binary))?;
-    let metadata = fs::metadata(&report.output_path).map_err(|error| {
+    let output_path = if let Some(drawing_format) = job.format.drawing_format() {
+        let sculta = sculta.with_timeout(std::time::Duration::from_secs(180));
+        sculta
+            .draw(
+                &job.target.script_path,
+                drawing_format,
+                &job.output_path,
+                false,
+            )
+            .map_err(|error| map_export_error(&error, binary))?;
+        job.output_path.clone()
+    } else {
+        let report = sculta
+            .export(
+                &job.target.script_path,
+                job.format.sculta_format(),
+                &job.output_path,
+            )
+            .map_err(|error| map_export_error(&error, binary))?;
+        report.output_path
+    };
+    let metadata = fs::metadata(&output_path).map_err(|error| {
         CoreError::ExportFailed(format!(
             "Sculta 未写出导出文件“{}”：{error}",
-            report.output_path.display()
+            output_path.display()
         ))
     })?;
     if !metadata.is_file() || metadata.len() == 0 {
         return Err(CoreError::ExportFailed(format!(
             "Sculta 写出的导出文件“{}”为空。",
-            report.output_path.display()
+            output_path.display()
         )));
     }
-    let absolute =
-        std::path::absolute(&report.output_path).unwrap_or_else(|_| report.output_path.clone());
+    let absolute = std::path::absolute(&output_path).unwrap_or(output_path);
     Ok(GeometryExport {
         format: job.format.as_str().to_owned(),
         path: absolute.to_string_lossy().into_owned(),
@@ -882,8 +932,22 @@ impl Workspace {
         part_id: &str,
         format: &str,
     ) -> Result<PartExportJob, CoreError> {
+        self.plan_part_export_to(part_id, format, None)
+    }
+
+    /// Like [`Self::plan_part_export`], but optionally writes into a chosen
+    /// destination folder instead of the project's `exports/` directory.
+    /// `relative_path` is then just the file name.
+    pub fn plan_part_export_to(
+        &self,
+        part_id: &str,
+        format: &str,
+        destination: Option<&Path>,
+    ) -> Result<PartExportJob, CoreError> {
         let format = GeometryExportFormat::parse(format).ok_or_else(|| {
-            CoreError::ExportFailed(format!("不支持的导出格式“{format}”，仅支持 stl 或 3mf。"))
+            CoreError::ExportFailed(format!(
+                "不支持的导出格式“{format}”，支持 step、glb、stl、3mf、pdf、svg、dxf。"
+            ))
         })?;
         let target = self.resolve_part_geometry_target(part_id)?;
         if !target.script_path.is_file() {
@@ -894,9 +958,14 @@ impl Workspace {
         }
         let base = sanitize_windows_name(&target.part_name, "part");
         let file_name = format!("{base}.{}", format.extension());
-        let exports_dir = target.project_dir.join(EXPORTS_DIR_NAME);
+        let (exports_dir, relative_path) = match destination {
+            Some(dir) => (dir.to_path_buf(), file_name.clone()),
+            None => (
+                target.project_dir.join(EXPORTS_DIR_NAME),
+                format!("{EXPORTS_DIR_NAME}/{file_name}"),
+            ),
+        };
         let output_path = exports_dir.join(&file_name);
-        let relative_path = format!("{EXPORTS_DIR_NAME}/{file_name}");
         Ok(PartExportJob {
             target,
             format,
@@ -1343,7 +1412,7 @@ mod tests {
     }
 
     #[test]
-    fn export_writes_non_empty_stl_and_3mf_from_the_saved_script_without_geometry_json() {
+    fn export_writes_models_and_drawings_from_the_saved_script_without_geometry_json() {
         let Some(binary) = bundled_sculta() else {
             eprintln!("skipping core Sculta test: .tools/sculta/extracted/sculta.exe missing");
             return;
@@ -1359,7 +1428,13 @@ mod tests {
             "no geometry generated yet"
         );
 
-        for (format, ext) in [("stl", "stl"), ("3mf", "3mf")] {
+        for (format, ext) in [
+            ("stl", "stl"),
+            ("3mf", "3mf"),
+            ("pdf", "pdf"),
+            ("svg", "svg"),
+            ("dxf", "dxf"),
+        ] {
             let export_job = workspace
                 .plan_part_export(part_id, format)
                 .expect("plan export");
@@ -1397,6 +1472,18 @@ mod tests {
             assert_eq!(bytes.len() as u64, exported.bytes);
             if format == "3mf" {
                 assert_eq!(&bytes[0..4], b"PK\x03\x04", "3MF is a zip container");
+            } else if format == "pdf" {
+                assert_eq!(&bytes[0..5], b"%PDF-", "PDF drawing signature");
+            } else if format == "svg" {
+                assert!(
+                    String::from_utf8_lossy(&bytes).contains("<svg"),
+                    "SVG drawing root"
+                );
+            } else if format == "dxf" {
+                assert!(
+                    String::from_utf8_lossy(&bytes).contains("SECTION"),
+                    "DXF drawing sections"
+                );
             }
             let json = serde_json::to_value(&exported).unwrap();
             assert_eq!(json["format"], format);

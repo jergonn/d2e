@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod delivery;
 mod geometry;
 mod history;
 mod solver;
@@ -25,10 +26,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use delivery::{
+    run_project_export, ProjectAssemblyExportJob, ProjectAssemblyInstanceJob, ProjectExportFile,
+    ProjectExportJob, ProjectExportResult, ProjectPartExportJob,
+};
 pub use geometry::{
     run_part_export, run_sculta_generation, GeometryExport, GeometryExportFormat, GeometryMetadata,
     PartExportJob, PartGeometryTarget, PartGeometryView, PartScriptJob, PreparedPartGeometry,
-    GEOMETRY_DIR_NAME, GEOMETRY_FORMAT_VERSION, GEOMETRY_GLB_FILE_NAME,
+    EXPORTS_DIR_NAME, GEOMETRY_DIR_NAME, GEOMETRY_FORMAT_VERSION, GEOMETRY_GLB_FILE_NAME,
     GEOMETRY_METADATA_FILE_NAME, GEOMETRY_PREVIEW_FILE_NAME, MAX_GEOMETRY_GLB_BYTES,
     MAX_SCULTA_SCRIPT_BYTES, PART_SCRIPT_FILE_NAME, SCULTA_BIN_ENV, SCULTA_PREVIEW_SIZE,
 };
@@ -299,6 +304,15 @@ pub enum CoreError {
     InvalidScultaScript(String),
     /// A geometry export could not be planned, exported, or verified.
     ExportFailed(String),
+    /// A project file or folder no longer exists on disk.
+    ProjectEntryNotFound(String),
+    /// A project file/folder operation was rejected (protected path, unsafe
+    /// path, duplicate name, or invalid new name).
+    InvalidProjectEntry(String),
+    /// A part or assembly cannot be removed because another entity uses it.
+    ProjectEntryInUse(String),
+    /// A filesystem operation on a project entry failed.
+    FileOperationFailed(String),
     /// No undo checkpoint is available for the workspace.
     UndoStackEmpty(String),
     /// No redo checkpoint is available for the workspace.
@@ -336,6 +350,10 @@ impl CoreError {
             Self::PartGeometryNotFound(_) => "part_geometry_not_found",
             Self::InvalidScultaScript(_) => "invalid_sculta_script",
             Self::ExportFailed(_) => "export_failed",
+            Self::ProjectEntryNotFound(_) => "project_entry_not_found",
+            Self::InvalidProjectEntry(_) => "invalid_project_entry",
+            Self::ProjectEntryInUse(_) => "project_entry_in_use",
+            Self::FileOperationFailed(_) => "file_operation_failed",
             Self::UndoStackEmpty(_) => "undo_stack_empty",
             Self::RedoStackEmpty(_) => "redo_stack_empty",
         }
@@ -407,6 +425,10 @@ impl fmt::Display for CoreError {
             Self::PartGeometryNotFound(detail) => write!(f, "找不到可用的零件几何：{detail}"),
             Self::InvalidScultaScript(detail) => write!(f, "Sculta 脚本无效：{detail}"),
             Self::ExportFailed(detail) => write!(f, "导出几何失败：{detail}"),
+            Self::ProjectEntryNotFound(path) => write!(f, "找不到项目文件或文件夹“{path}”。"),
+            Self::InvalidProjectEntry(detail) => f.write_str(detail),
+            Self::ProjectEntryInUse(detail) => f.write_str(detail),
+            Self::FileOperationFailed(detail) => write!(f, "文件操作失败：{detail}"),
             Self::UndoStackEmpty(detail) | Self::RedoStackEmpty(detail) => f.write_str(detail),
         }
     }
@@ -801,6 +823,117 @@ impl CoreState {
             instances: Vec::new(),
             constraints: Vec::new(),
         });
+        Ok(())
+    }
+
+    /// Rename an existing part. Only the display name changes here; the
+    /// persistence layer also renames its folder and geometry directory.
+    pub(crate) fn rename_part(&mut self, part_id: &str, raw_name: &str) -> Result<(), CoreError> {
+        let index = self.active_project_index()?;
+        if !self.projects[index]
+            .parts
+            .iter()
+            .any(|part| part.id == part_id)
+        {
+            return Err(CoreError::PartNotFound(part_id.to_owned()));
+        }
+        let name = validate_item_name(raw_name, ItemKind::Part)?;
+        let folded = name.to_lowercase();
+        if self.projects[index]
+            .parts
+            .iter()
+            .any(|part| part.id != part_id && part.name.to_lowercase() == folded)
+        {
+            return Err(CoreError::DuplicatePartName(name.to_owned()));
+        }
+        if let Some(part) = self.projects[index]
+            .parts
+            .iter_mut()
+            .find(|part| part.id == part_id)
+        {
+            part.name = name.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Rename an existing assembly. The persistence layer renames its file as
+    /// well and rewrites the stored display name.
+    pub(crate) fn rename_assembly(
+        &mut self,
+        assembly_id: &str,
+        raw_name: &str,
+    ) -> Result<(), CoreError> {
+        let index = self.active_project_index()?;
+        if !self.projects[index]
+            .assemblies
+            .iter()
+            .any(|assembly| assembly.id == assembly_id)
+        {
+            return Err(CoreError::AssemblyNotFound(assembly_id.to_owned()));
+        }
+        let name = validate_item_name(raw_name, ItemKind::Assembly)?;
+        let folded = name.to_lowercase();
+        if self.projects[index]
+            .assemblies
+            .iter()
+            .any(|assembly| assembly.id != assembly_id && assembly.name.to_lowercase() == folded)
+        {
+            return Err(CoreError::DuplicateAssemblyName(name.to_owned()));
+        }
+        if let Some(assembly) = self.projects[index]
+            .assemblies
+            .iter_mut()
+            .find(|assembly| assembly.id == assembly_id)
+        {
+            assembly.name = name.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Remove a part only when no assembly instance references it.
+    pub(crate) fn delete_part(&mut self, part_id: &str) -> Result<(), CoreError> {
+        let index = self.active_project_index()?;
+        let Some(part_name) = self.projects[index]
+            .parts
+            .iter()
+            .find(|part| part.id == part_id)
+            .map(|part| part.name.clone())
+        else {
+            return Err(CoreError::PartNotFound(part_id.to_owned()));
+        };
+        let users: Vec<String> = self.projects[index]
+            .assemblies
+            .iter()
+            .filter(|assembly| {
+                assembly
+                    .instances
+                    .iter()
+                    .any(|instance| instance.part_id == part_id)
+            })
+            .map(|assembly| assembly.name.clone())
+            .collect();
+        if !users.is_empty() {
+            return Err(CoreError::ProjectEntryInUse(format!(
+                "零件“{part_name}”正被装配体“{}”使用，无法删除。请先移除这些装配体中的实例。",
+                users.join("、")
+            )));
+        }
+        self.projects[index]
+            .parts
+            .retain(|part| part.id != part_id);
+        Ok(())
+    }
+
+    /// Remove an assembly and its contained instances/constraints.
+    pub(crate) fn delete_assembly(&mut self, assembly_id: &str) -> Result<(), CoreError> {
+        let index = self.active_project_index()?;
+        let before = self.projects[index].assemblies.len();
+        self.projects[index]
+            .assemblies
+            .retain(|assembly| assembly.id != assembly_id);
+        if self.projects[index].assemblies.len() == before {
+            return Err(CoreError::AssemblyNotFound(assembly_id.to_owned()));
+        }
         Ok(())
     }
 

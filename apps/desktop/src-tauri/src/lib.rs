@@ -20,12 +20,17 @@ mod state;
 
 use state::AppState;
 use std::path::PathBuf;
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 /// File name of the former in-app AI settings store. The file held the
 /// removed d2e model-provider API key, so startup deletes it best-effort and
 /// never reads it back.
 const LEGACY_AI_SETTINGS_FILE_NAME: &str = "ai-settings.json";
+
+/// If the webview never reports its first painted frame, show the main window
+/// anyway after this delay so a frontend error cannot leave the app invisible.
+const WINDOW_REVEAL_FALLBACK: Duration = Duration::from_secs(6);
 
 /// Projects root used when neither `D2E_PROJECTS_ROOT` nor a saved UI
 /// selection is available.
@@ -133,20 +138,46 @@ pub fn run() {
                     eprintln!("3D2Everything: local automation API failed to start: {error}");
                 }
             }
+            // The window is created hidden (`visible: false`) and normally
+            // revealed by the frontend's `reveal_main_window` call after its
+            // first paint. This best-effort timer guarantees a visible window
+            // even if the page fails before reaching that call.
+            let fallback_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(WINDOW_REVEAL_FALLBACK);
+                if let Some(window) = fallback_handle.get_webview_window("main") {
+                    if !window.is_visible().unwrap_or(false) {
+                        eprintln!(
+                            "3D2Everything: frontend did not reveal the main window in time; showing the fallback window"
+                        );
+                        let _ = window.show();
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::reveal_main_window,
             commands::refresh_workspace,
             commands::undo,
             commands::redo,
             commands::create_project,
             commands::create_project_from_template,
             commands::pick_projects_root,
+            commands::pick_export_folder,
             commands::set_projects_root,
             commands::switch_project,
             commands::create_part,
             commands::create_assembly,
+            commands::create_project_folder,
+            commands::rename_project_entry,
+            commands::delete_project_entry,
+            commands::rename_part,
+            commands::delete_part,
+            commands::rename_assembly,
+            commands::delete_assembly,
+            commands::reveal_project_entry,
             commands::add_assembly_instance,
             commands::remove_assembly_instance,
             commands::set_instance_transform,
@@ -157,6 +188,7 @@ pub fn run() {
             commands::generate_part_geometry,
             commands::read_part_glb,
             commands::export_part_geometry,
+            commands::export_project_bundle,
             commands::get_dsh_status,
         ])
         .run(tauri::generate_context!());

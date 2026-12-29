@@ -30,9 +30,10 @@
 //! rollback, the files it started to write) as it was.
 
 use crate::{
-    default_anchors, Anchor, Assembly, AssemblyConstraint, AssemblyInstance, ConstraintKind,
+    default_anchors,
     history::{FileDelta, History, HistoryStore},
-    CoreError, CoreState, Part, Project, ProjectTemplate, Transform, ASSEMBLY_FILE_SUFFIX,
+    Anchor, Assembly, AssemblyConstraint, AssemblyInstance, ConstraintKind, CoreError, CoreState,
+    Part, Project, ProjectTemplate, Transform, ASSEMBLY_FILE_SUFFIX, GEOMETRY_DIR_NAME,
     INSTANCE_ROW_SPACING_MM, PART_FILE_NAME, PROJECT_FILE_FORMAT_VERSION, PROJECT_FILE_NAME,
     PROJECT_SUBDIRS, SEED_PROJECT_ID, SESSION_FORMAT_VERSION, WORKSPACE_FORMAT_VERSION,
 };
@@ -1476,6 +1477,127 @@ fn assembly_paths_for(root: &Path, project_id: &str) -> HashMap<String, PathBuf>
     paths
 }
 
+/// Split a tree path (POSIX-style, relative to the project folder) into safe
+/// components. Absolute paths, drive prefixes, backslashes and parent
+/// traversal segments are rejected before any filesystem access.
+fn relative_project_components(rel_path: &str) -> Result<Vec<&str>, CoreError> {
+    if rel_path.is_empty() {
+        return Ok(Vec::new());
+    }
+    if rel_path.starts_with('/') || rel_path.contains('\\') || rel_path.contains(':') {
+        return Err(CoreError::InvalidProjectEntry(format!(
+            "无效的项目路径：{rel_path}"
+        )));
+    }
+    let mut components = Vec::new();
+    for component in rel_path.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(CoreError::InvalidProjectEntry(format!(
+                "无效的项目路径：{rel_path}"
+            )));
+        }
+        components.push(component);
+    }
+    Ok(components)
+}
+
+fn project_entry_path(project_dir: &Path, components: &[&str]) -> PathBuf {
+    components
+        .iter()
+        .fold(project_dir.to_path_buf(), |path, component| {
+            path.join(component)
+        })
+}
+
+/// Resolve an existing entry below the active project folder. The canonical
+/// path must stay inside that folder (symlinks/junctions cannot escape it).
+fn existing_project_entry<'a>(
+    project_dir: &Path,
+    rel_path: &'a str,
+) -> Result<(PathBuf, Vec<&'a str>), CoreError> {
+    let components = relative_project_components(rel_path)?;
+    if components.is_empty() {
+        return Err(CoreError::InvalidProjectEntry(
+            "项目根目录不能作为文件或文件夹操作。".to_owned(),
+        ));
+    }
+    let path = project_entry_path(project_dir, &components);
+    let root = fs::canonicalize(project_dir)
+        .map_err(|error| read_error(project_dir, error))?;
+    let canonical = fs::canonicalize(&path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            CoreError::ProjectEntryNotFound(rel_path.to_owned())
+        } else {
+            CoreError::FileOperationFailed(format!(
+                "无法访问项目条目“{rel_path}”：{error}"
+            ))
+        }
+    })?;
+    if canonical == root || !canonical.starts_with(&root) {
+        return Err(CoreError::InvalidProjectEntry(format!(
+            "路径超出当前项目：{rel_path}"
+        )));
+    }
+    Ok((path, components))
+}
+
+/// The app owns the project metadata, the managed part/assembly entries and
+/// the generated geometry tree. Generic rename/delete refuses those; parts
+/// and assemblies use their dedicated semantic operations instead.
+fn is_protected_project_entry(project_dir: &Path, components: &[&str]) -> bool {
+    let Some(first) = components.first().copied() else {
+        return true;
+    };
+    match first {
+        PROJECT_FILE_NAME => components.len() == 1,
+        "parts" => {
+            components.len() == 1
+                || components.get(1).is_some_and(|folder| {
+                    project_dir
+                        .join("parts")
+                        .join(folder)
+                        .join(PART_FILE_NAME)
+                        .is_file()
+                })
+        }
+        "assemblies" => {
+            components.len() == 1
+                || components
+                    .get(1)
+                    .is_some_and(|name| name.ends_with(ASSEMBLY_FILE_SUFFIX))
+        }
+        "geometry" => true,
+        "drawings" | "exports" | "history" => components.len() == 1,
+        _ => false,
+    }
+}
+
+fn reject_symlink(path: &Path, rel_path: &str) -> Result<(), CoreError> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| read_error(path, error))?;
+    if metadata.file_type().is_symlink() {
+        return Err(CoreError::InvalidProjectEntry(format!(
+            "不支持重命名或删除符号链接：{rel_path}"
+        )));
+    }
+    Ok(())
+}
+
+fn sanitized_entry_name(raw_name: &str, fallback: &str) -> Result<String, CoreError> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidProjectEntry(
+            "名称不能为空。".to_owned(),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(CoreError::InvalidProjectEntry(
+            "名称不能包含控制字符。".to_owned(),
+        ));
+    }
+    Ok(sanitize_windows_name(trimmed, fallback))
+}
+
 // ---------------------------------------------------------------------------
 // Workspace.
 // ---------------------------------------------------------------------------
@@ -1518,12 +1640,7 @@ impl Workspace {
         session_path: impl AsRef<Path>,
         legacy_workspace_path: impl AsRef<Path>,
     ) -> Result<(Self, Option<WorkspaceWarning>), CoreError> {
-        Self::open_internal(
-            projects_root,
-            session_path,
-            legacy_workspace_path,
-            true,
-        )
+        Self::open_internal(projects_root, session_path, legacy_workspace_path, true)
     }
 
     /// Open a projects root for creating a project at a user-chosen location.
@@ -1539,12 +1656,7 @@ impl Workspace {
         session_path: impl AsRef<Path>,
         legacy_workspace_path: impl AsRef<Path>,
     ) -> Result<(Self, Option<WorkspaceWarning>), CoreError> {
-        Self::open_internal(
-            projects_root,
-            session_path,
-            legacy_workspace_path,
-            false,
-        )
+        Self::open_internal(projects_root, session_path, legacy_workspace_path, false)
     }
 
     fn open_internal(
@@ -1943,6 +2055,321 @@ impl Workspace {
         Ok(())
     }
 
+    /// Create an empty folder below the active project. The returned path is
+    /// project-relative with POSIX separators. Managed areas (`parts`,
+    /// `assemblies`, `geometry`) are intentionally not valid parents for
+    /// generic folders.
+    pub fn create_project_folder(
+        &mut self,
+        parent_rel_path: &str,
+        raw_name: &str,
+    ) -> Result<String, CoreError> {
+        let project_dir = self.active_project_dir()?;
+        let parent_rel = parent_rel_path.trim();
+        let parent_components = if parent_rel.is_empty() {
+            Vec::new()
+        } else {
+            let (parent, components) = existing_project_entry(&project_dir, parent_rel)?;
+            if !parent.is_dir() {
+                return Err(CoreError::InvalidProjectEntry(format!(
+                    "“{parent_rel}”不是文件夹。"
+                )));
+            }
+            components
+        };
+        if matches!(
+            parent_components.first().copied(),
+            Some("parts" | "assemblies" | "geometry")
+        ) {
+            return Err(CoreError::InvalidProjectEntry(format!(
+                "不能在“{parent_rel}”下新建普通文件夹。"
+            )));
+        }
+        let parent = if parent_rel.is_empty() {
+            fs::canonicalize(&project_dir).map_err(|error| read_error(&project_dir, error))?
+        } else {
+            project_entry_path(&project_dir, &parent_components)
+        };
+        let name = sanitized_entry_name(raw_name, "folder")?;
+        let taken = existing_entry_names_lower(&parent);
+        let folder_name = unique_component(&name, &taken);
+        let target = parent.join(&folder_name);
+        let before = self.capture_delta()?;
+        fs::create_dir(&target).map_err(|error| {
+            CoreError::FileOperationFailed(format!(
+                "无法创建文件夹“{}”：{error}",
+                target.display()
+            ))
+        })?;
+        self.record_mutation(before)?;
+        if parent_rel.is_empty() {
+            Ok(folder_name)
+        } else {
+            Ok(format!("{parent_rel}/{folder_name}"))
+        }
+    }
+
+    /// Resolve the absolute canonical path of an existing project entry (or
+    /// the project folder itself for an empty path) for host-owned actions
+    /// such as revealing it in the system file manager.
+    pub fn resolve_project_entry_path(&self, rel_path: &str) -> Result<PathBuf, CoreError> {
+        let project_dir = self.active_project_dir()?;
+        if rel_path.is_empty() {
+            return fs::canonicalize(&project_dir)
+                .map_err(|error| read_error(&project_dir, error));
+        }
+        let (path, _) = existing_project_entry(&project_dir, rel_path)?;
+        fs::canonicalize(&path).map_err(|error| read_error(&path, error))
+    }
+
+    /// Rename an unmanaged file or folder inside the active project. Managed
+    /// parts/assemblies and generated geometry must use their dedicated
+    /// operations so in-memory state stays in sync with disk.
+    pub fn rename_project_entry(
+        &mut self,
+        rel_path: &str,
+        raw_new_name: &str,
+    ) -> Result<String, CoreError> {
+        let project_dir = self.active_project_dir()?;
+        let (path, components) = existing_project_entry(&project_dir, rel_path)?;
+        if is_protected_project_entry(&project_dir, &components) {
+            return Err(CoreError::InvalidProjectEntry(format!(
+                "“{rel_path}”是受保护的项目条目，不能重命名。"
+            )));
+        }
+        reject_symlink(&path, rel_path)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| CoreError::InvalidProjectEntry(format!("无法取得“{rel_path}”的父目录。")))?;
+        let old_name = components.last().copied().unwrap_or_default();
+        let new_name = sanitized_entry_name(raw_new_name, old_name)?;
+        if new_name == old_name {
+            return Ok(rel_path.to_owned());
+        }
+        let taken = existing_entry_names_lower(parent);
+        if new_name.to_lowercase() != old_name.to_lowercase()
+            && taken.contains(&new_name.to_lowercase())
+        {
+            return Err(CoreError::InvalidProjectEntry(format!(
+                "已存在同名文件或文件夹“{new_name}”。"
+            )));
+        }
+        let target = parent.join(&new_name);
+        let before = self.capture_delta()?;
+        fs::rename(&path, &target).map_err(|error| {
+            CoreError::FileOperationFailed(format!(
+                "无法重命名“{rel_path}”为“{new_name}”：{error}"
+            ))
+        })?;
+        self.record_mutation(before)?;
+        let mut renamed_components: Vec<&str> = components[..components.len() - 1].to_vec();
+        renamed_components.push(&new_name);
+        Ok(renamed_components.join("/"))
+    }
+
+    /// Delete an unmanaged file or folder inside the active project.
+    pub fn delete_project_entry(&mut self, rel_path: &str) -> Result<(), CoreError> {
+        let project_dir = self.active_project_dir()?;
+        let (path, components) = existing_project_entry(&project_dir, rel_path)?;
+        if is_protected_project_entry(&project_dir, &components) {
+            return Err(CoreError::InvalidProjectEntry(format!(
+                "“{rel_path}”是受保护的项目条目，不能删除。"
+            )));
+        }
+        reject_symlink(&path, rel_path)?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| read_error(&path, error))?;
+        let before = self.capture_delta()?;
+        let result = if metadata.file_type().is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        result.map_err(|error| {
+            CoreError::FileOperationFailed(format!("无法删除“{rel_path}”：{error}"))
+        })?;
+        self.record_mutation(before)?;
+        Ok(())
+    }
+
+    /// Rename a part and its project folder/geometry folder. The part id and
+    /// all references to it stay unchanged.
+    pub fn rename_part(&mut self, part_id: &str, raw_name: &str) -> Result<(), CoreError> {
+        let before = self.capture_delta()?;
+        let mut candidate = self.state.clone();
+        candidate.rename_part(part_id, raw_name)?;
+        let project_dir = self.active_project_dir()?;
+        let part = candidate
+            .active_project()
+            .and_then(|project| project.parts.iter().find(|part| part.id == part_id))
+            .cloned()
+            .ok_or_else(|| CoreError::PartNotFound(part_id.to_owned()))?;
+        let target = self.resolve_part_geometry_target(part_id)?;
+        let old_folder = target.part_folder.clone();
+        let parts_dir = project_dir.join("parts");
+        let geometry_root = project_dir.join(GEOMETRY_DIR_NAME);
+        let mut taken = existing_entry_names_lower(&parts_dir);
+        for name in existing_entry_names_lower(&geometry_root) {
+            taken.insert(name);
+        }
+        taken.remove(&old_folder.to_lowercase());
+        let candidate_folder =
+            unique_component(&sanitize_windows_name(&part.name, "part"), &taken);
+        let new_folder = if candidate_folder.to_lowercase() == old_folder.to_lowercase() {
+            old_folder.clone()
+        } else {
+            candidate_folder
+        };
+        let old_part_dir = target.part_dir.clone();
+        let new_part_dir = parts_dir.join(&new_folder);
+        let old_geometry_dir = target.geometry_dir.clone();
+        let new_geometry_dir = geometry_root.join(&new_folder);
+        let folder_changed = new_folder != old_folder;
+        let part_json_path = new_part_dir.join(PART_FILE_NAME);
+        let part_bytes = encode_part_file(&part, &part_json_path)?;
+        let mut geometry_moved = false;
+        if folder_changed {
+            fs::rename(&old_part_dir, &new_part_dir).map_err(|error| {
+                CoreError::FileOperationFailed(format!(
+                    "无法重命名零件目录“{}”：{error}",
+                    old_part_dir.display()
+                ))
+            })?;
+            if old_geometry_dir.is_dir() {
+                if let Err(error) = fs::rename(&old_geometry_dir, &new_geometry_dir) {
+                    let _ = fs::rename(&new_part_dir, &old_part_dir);
+                    return Err(CoreError::FileOperationFailed(format!(
+                        "无法重命名零件几何目录“{}”：{error}",
+                        old_geometry_dir.display()
+                    )));
+                }
+                geometry_moved = true;
+            }
+        }
+        if let Err(error) = atomic_write(&part_json_path, &part_bytes) {
+            if geometry_moved {
+                let _ = fs::rename(&new_geometry_dir, &old_geometry_dir);
+            }
+            if folder_changed {
+                let _ = fs::rename(&new_part_dir, &old_part_dir);
+            }
+            return Err(error);
+        }
+        self.state = candidate;
+        self.record_mutation(before)?;
+        Ok(())
+    }
+
+    /// Delete a part that is not referenced by any assembly, together with
+    /// its geometry artifacts. Part ids are never reused.
+    pub fn delete_part(&mut self, part_id: &str) -> Result<(), CoreError> {
+        let before = self.capture_delta()?;
+        let mut candidate = self.state.clone();
+        candidate.delete_part(part_id)?;
+        let target = self.resolve_part_geometry_target(part_id)?;
+        if target.geometry_dir.exists() {
+            fs::remove_dir_all(&target.geometry_dir).map_err(|error| {
+                CoreError::FileOperationFailed(format!(
+                    "无法删除零件几何目录“{}”：{error}",
+                    target.geometry_dir.display()
+                ))
+            })?;
+        }
+        if target.part_dir.exists() {
+            fs::remove_dir_all(&target.part_dir).map_err(|error| {
+                CoreError::FileOperationFailed(format!(
+                    "无法删除零件目录“{}”：{error}",
+                    target.part_dir.display()
+                ))
+            })?;
+        }
+        self.state = candidate;
+        self.record_mutation(before)?;
+        Ok(())
+    }
+
+    /// Rename an assembly, rewrite its JSON display name and rename its file.
+    pub fn rename_assembly(
+        &mut self,
+        assembly_id: &str,
+        raw_name: &str,
+    ) -> Result<(), CoreError> {
+        let before = self.capture_delta()?;
+        let mut candidate = self.state.clone();
+        candidate.rename_assembly(assembly_id, raw_name)?;
+        let project_dir = self.active_project_dir()?;
+        let assembly = candidate
+            .active_project()
+            .and_then(|project| {
+                project
+                    .assemblies
+                    .iter()
+                    .find(|assembly| assembly.id == assembly_id)
+            })
+            .cloned()
+            .ok_or_else(|| CoreError::AssemblyNotFound(assembly_id.to_owned()))?;
+        let old_path = self
+            .assembly_paths
+            .get(assembly_id)
+            .cloned()
+            .ok_or_else(|| CoreError::AssemblyNotFound(assembly_id.to_owned()))?;
+        let old_name = display_name(&old_path);
+        let assemblies_dir = project_dir.join("assemblies");
+        let mut taken = existing_entry_names_lower(&assemblies_dir);
+        taken.remove(&old_name.to_lowercase());
+        let candidate_name = unique_assembly_file_name(
+            &sanitize_windows_name(&assembly.name, "assembly"),
+            &taken,
+        );
+        let new_name = if candidate_name.to_lowercase() == old_name.to_lowercase() {
+            old_name.clone()
+        } else {
+            candidate_name
+        };
+        let new_path = assemblies_dir.join(&new_name);
+        let file_changed = new_path != old_path;
+        if file_changed {
+            fs::rename(&old_path, &new_path).map_err(|error| {
+                CoreError::FileOperationFailed(format!(
+                    "无法重命名装配体文件“{}”：{error}",
+                    old_path.display()
+                ))
+            })?;
+        }
+        let bytes = encode_assembly_file(&assembly, &new_path)?;
+        if let Err(error) = atomic_write(&new_path, &bytes) {
+            if file_changed {
+                let _ = fs::rename(&new_path, &old_path);
+            }
+            return Err(error);
+        }
+        self.state = candidate;
+        self.assembly_paths.insert(assembly_id.to_owned(), new_path);
+        self.record_mutation(before)?;
+        Ok(())
+    }
+
+    /// Delete an assembly file and its in-memory entities.
+    pub fn delete_assembly(&mut self, assembly_id: &str) -> Result<(), CoreError> {
+        let before = self.capture_delta()?;
+        let mut candidate = self.state.clone();
+        candidate.delete_assembly(assembly_id)?;
+        let path = self
+            .assembly_paths
+            .get(assembly_id)
+            .cloned()
+            .ok_or_else(|| CoreError::AssemblyNotFound(assembly_id.to_owned()))?;
+        fs::remove_file(&path).map_err(|error| {
+            CoreError::FileOperationFailed(format!(
+                "无法删除装配体文件“{}”：{error}",
+                path.display()
+            ))
+        })?;
+        self.state = candidate;
+        self.assembly_paths.remove(assembly_id);
+        self.record_mutation(before)?;
+        Ok(())
+    }
+
     /// Add an instance of an existing part to an assembly and save.
     pub fn add_assembly_instance(
         &mut self,
@@ -2095,8 +2522,8 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::{
-        MAX_ASSEMBLY_NAME_CHARS, MAX_HISTORY_ENTRIES, MAX_PART_NAME_CHARS,
-        MAX_PROJECT_NAME_CHARS, SESSION_FILE_NAME, WORKSPACE_FILE_NAME,
+        MAX_ASSEMBLY_NAME_CHARS, MAX_HISTORY_ENTRIES, MAX_PART_NAME_CHARS, MAX_PROJECT_NAME_CHARS,
+        SESSION_FILE_NAME, WORKSPACE_FILE_NAME,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2254,12 +2681,9 @@ mod tests {
     fn open_for_creation_leaves_a_chosen_empty_root_unseeded() {
         let dir = TempDir::new("chosen-root");
         let root = dir.path.join("chosen-root");
-        let (mut workspace, warning) = Workspace::open_for_creation(
-            &root,
-            &dir.session_path(),
-            &dir.legacy_path(),
-        )
-        .expect("an empty root opens for creation");
+        let (mut workspace, warning) =
+            Workspace::open_for_creation(&root, &dir.session_path(), &dir.legacy_path())
+                .expect("an empty root opens for creation");
         assert!(warning.is_none());
         assert!(workspace.projects().is_empty());
         assert!(root.is_dir());
@@ -5111,8 +5535,14 @@ mod tests {
         assert_eq!(snapshot(&open_at(&dir.workspace_path())), initial_state);
 
         workspace.redo().expect("redo create part");
-        assert_eq!(snapshot(&workspace).0[0].parts.len(), initial_state.0[0].parts.len() + 1);
-        assert_eq!(snapshot(&open_at(&dir.workspace_path())), snapshot(&workspace));
+        assert_eq!(
+            snapshot(&workspace).0[0].parts.len(),
+            initial_state.0[0].parts.len() + 1
+        );
+        assert_eq!(
+            snapshot(&open_at(&dir.workspace_path())),
+            snapshot(&workspace)
+        );
         assert_eq!(workspace.redo().unwrap_err().code(), "redo_stack_empty");
     }
 
@@ -5129,7 +5559,9 @@ mod tests {
         workspace
             .remove_assembly_constraint(&assembly.id, &constraint_id)
             .expect("remove constraint");
-        assert!(find_assembly(&workspace, &assembly.id).constraints.is_empty());
+        assert!(find_assembly(&workspace, &assembly.id)
+            .constraints
+            .is_empty());
         assert_ne!(full_disk_image(&dir), before_disk);
 
         workspace.undo().expect("undo constraint removal");
@@ -5137,8 +5569,13 @@ mod tests {
         assert_eq!(full_disk_image(&dir), before_disk);
 
         workspace.redo().expect("redo constraint removal");
-        assert!(find_assembly(&workspace, &assembly.id).constraints.is_empty());
-        assert_eq!(snapshot(&open_at(&dir.workspace_path())), snapshot(&workspace));
+        assert!(find_assembly(&workspace, &assembly.id)
+            .constraints
+            .is_empty());
+        assert_eq!(
+            snapshot(&open_at(&dir.workspace_path())),
+            snapshot(&workspace)
+        );
         assert_eq!(workspace.redo().unwrap_err().code(), "redo_stack_empty");
     }
 
@@ -5155,7 +5592,9 @@ mod tests {
         assert_eq!(one_part.0[0].parts.len(), seed_parts + 1); // seed + 零件甲
 
         // A new mutation invalidates the redo branch.
-        workspace.create_assembly("新装配").expect("create assembly");
+        workspace
+            .create_assembly("新装配")
+            .expect("create assembly");
         assert_eq!(workspace.redo().unwrap_err().code(), "redo_stack_empty");
         let branched = snapshot(&workspace);
         let branched_disk = full_disk_image(&dir);
@@ -5183,20 +5622,33 @@ mod tests {
         let initial = snapshot(&workspace);
         let initial_disk = full_disk_image(&dir);
 
-        workspace.create_project("第二项目").expect("create project");
+        workspace
+            .create_project("第二项目")
+            .expect("create project");
         assert_eq!(workspace.active_project_id(), "第二项目");
-        workspace.switch_project(SEED_PROJECT_ID).expect("switch project");
+        workspace
+            .switch_project(SEED_PROJECT_ID)
+            .expect("switch project");
         assert_eq!(workspace.active_project_id(), SEED_PROJECT_ID);
-        workspace.create_assembly("撤销装配").expect("create assembly");
+        workspace
+            .create_assembly("撤销装配")
+            .expect("create assembly");
         let parts = workspace.active_project().expect("active").parts.clone();
         let assembly_id = workspace.active_project().unwrap().assemblies[1].id.clone();
         let assembly = find_assembly(&workspace, &assembly_id).clone();
         workspace
             .add_assembly_instance(&assembly.id, &parts[0].id)
             .expect("add instance");
-        let instance_id = find_assembly(&workspace, &assembly.id).instances[0].id.clone();
+        let instance_id = find_assembly(&workspace, &assembly.id).instances[0]
+            .id
+            .clone();
         workspace
-            .set_instance_transform(&assembly.id, &instance_id, [12.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0])
+            .set_instance_transform(
+                &assembly.id,
+                &instance_id,
+                [12.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            )
             .expect("set transform");
         workspace
             .set_instance_fixed(&assembly.id, &instance_id, false)
@@ -5220,6 +5672,251 @@ mod tests {
         assert_eq!(workspace.redo().unwrap_err().code(), "redo_stack_empty");
         assert_eq!(snapshot(&workspace), final_state);
         assert_eq!(full_disk_image(&dir), final_disk);
+    }
+
+    #[test]
+    fn project_tree_folders_and_generic_entries_support_context_menu_operations() {
+        let dir = TempDir::new("tree-ops");
+        let root = dir.workspace_path();
+        let mut workspace = open_at(&root);
+        let project_dir = root.join("遥控车底盘");
+        assert!(project_dir.is_dir());
+
+        assert_eq!(
+            workspace.create_project_folder("", "Docs").expect("create folder"),
+            "Docs"
+        );
+        assert!(project_dir.join("Docs").is_dir());
+        assert_eq!(
+            workspace
+                .create_project_folder("exports", "Batch A")
+                .expect("create nested folder"),
+            "exports/Batch A"
+        );
+        assert!(project_dir.join("exports").join("Batch A").is_dir());
+        assert_eq!(
+            workspace.create_project_folder("", "Docs").expect("avoid collision"),
+            "Docs-2"
+        );
+        assert_eq!(
+            workspace
+                .create_project_folder("parts", "nope")
+                .expect_err("parts is managed")
+                .code(),
+            "invalid_project_entry"
+        );
+        assert_eq!(
+            workspace
+                .create_project_folder("geometry", "nope")
+                .expect_err("geometry is managed")
+                .code(),
+            "invalid_project_entry"
+        );
+
+        assert_eq!(
+            workspace
+                .rename_project_entry("Docs", "Notes")
+                .expect("rename folder"),
+            "Notes"
+        );
+        assert!(project_dir.join("Notes").is_dir());
+        assert!(!project_dir.join("Docs").exists());
+        fs::write(project_dir.join("Notes/readme.txt"), b"hello").expect("write unknown file");
+        for protected in [
+            "project.json",
+            "parts",
+            "assemblies",
+            "geometry",
+            "drawings",
+            "exports",
+            "history",
+        ] {
+            assert_eq!(
+                workspace
+                    .rename_project_entry(protected, "renamed")
+                    .expect_err("protected entries cannot be renamed")
+                    .code(),
+                "invalid_project_entry",
+                "protected rename: {protected}"
+            );
+            assert_eq!(
+                workspace
+                    .delete_project_entry(protected)
+                    .expect_err("protected entries cannot be deleted")
+                    .code(),
+                "invalid_project_entry",
+                "protected delete: {protected}"
+            );
+        }
+        let part_id = workspace.active_project().unwrap().parts[0].id.clone();
+        let part_folder = workspace
+            .resolve_part_geometry_target(&part_id)
+            .expect("part target")
+            .part_folder;
+        let managed_part = format!("parts/{part_folder}");
+        assert_eq!(
+            workspace
+                .rename_project_entry(&managed_part, "renamed")
+                .expect_err("managed part folders use semantic rename")
+                .code(),
+            "invalid_project_entry"
+        );
+        assert_eq!(
+            workspace
+                .delete_project_entry(&managed_part)
+                .expect_err("managed part folders use semantic delete")
+                .code(),
+            "invalid_project_entry"
+        );
+        for unsafe_path in ["../outside", "Notes/../../outside", "/absolute", "a\\b"] {
+            assert_eq!(
+                workspace
+                    .delete_project_entry(unsafe_path)
+                    .expect_err("invalid paths are rejected")
+                    .code(),
+                "invalid_project_entry",
+                "unsafe path: {unsafe_path}"
+            );
+        }
+
+        workspace
+            .delete_project_entry("Notes/readme.txt")
+            .expect("delete unknown file");
+        assert!(!project_dir.join("Notes/readme.txt").exists());
+        workspace
+            .delete_project_entry("Notes")
+            .expect("delete unknown folder");
+        assert!(!project_dir.join("Notes").exists());
+        workspace
+            .delete_project_entry("Docs-2")
+            .expect("delete second folder");
+        assert_eq!(
+            workspace.resolve_project_entry_path("exports").unwrap(),
+            fs::canonicalize(project_dir.join("exports")).unwrap()
+        );
+    }
+
+    #[test]
+    fn parts_and_assemblies_can_be_renamed_and_deleted_safely() {
+        let dir = TempDir::new("managed-tree-ops");
+        let root = dir.workspace_path();
+        let mut workspace = open_at(&root);
+        let project_dir = root.join("遥控车底盘");
+        let project = workspace.active_project().expect("active project").clone();
+        let part_id = project.parts[0].id.clone();
+        let old_target = workspace
+            .resolve_part_geometry_target(&part_id)
+            .expect("old part target");
+        let old_folder = old_target.part_folder.clone();
+        fs::create_dir_all(project_dir.join("geometry").join(&old_folder))
+            .expect("create geometry folder");
+        fs::write(
+            project_dir.join("geometry").join(&old_folder).join("marker.txt"),
+            b"geometry",
+        )
+        .expect("write geometry marker");
+
+        workspace
+            .rename_part(&part_id, "新底盘")
+            .expect("rename part");
+        let renamed_part = workspace
+            .active_project()
+            .unwrap()
+            .parts
+            .iter()
+            .find(|part| part.id == part_id)
+            .expect("renamed part exists")
+            .clone();
+        assert_eq!(renamed_part.name, "新底盘");
+        let new_target = workspace
+            .resolve_part_geometry_target(&part_id)
+            .expect("new part target");
+        assert_ne!(new_target.part_folder, old_folder);
+        assert!(new_target.part_dir.join("part.json").is_file());
+        assert!(!project_dir.join("parts").join(&old_folder).exists());
+        assert!(project_dir
+            .join("geometry")
+            .join(&new_target.part_folder)
+            .join("marker.txt")
+            .is_file());
+        assert!(!project_dir.join("geometry").join(&old_folder).exists());
+
+        assert_eq!(
+            workspace
+                .delete_part(&part_id)
+                .expect_err("a referenced part cannot be deleted")
+                .code(),
+            "project_entry_in_use"
+        );
+        workspace.create_part("临时零件").expect("create temp part");
+        let temp_id = workspace
+            .active_project()
+            .unwrap()
+            .parts
+            .iter()
+            .find(|part| part.name == "临时零件")
+            .unwrap()
+            .id
+            .clone();
+        let temp_target = workspace
+            .resolve_part_geometry_target(&temp_id)
+            .expect("temp part target");
+        fs::create_dir_all(&temp_target.geometry_dir).expect("temp geometry dir");
+        fs::write(temp_target.geometry_dir.join("dummy.glb"), b"x").expect("dummy geometry");
+        workspace.delete_part(&temp_id).expect("delete unreferenced part");
+        assert!(!workspace
+            .active_project()
+            .unwrap()
+            .parts
+            .iter()
+            .any(|part| part.id == temp_id));
+        assert!(!temp_target.part_dir.exists());
+        assert!(!temp_target.geometry_dir.exists());
+
+        let assembly = workspace.active_project().unwrap().assemblies[0].clone();
+        let assembly_id = assembly.id.clone();
+        let old_assembly_path = workspace
+            .assembly_paths
+            .get(&assembly_id)
+            .cloned()
+            .expect("old assembly path");
+        workspace
+            .rename_assembly(&assembly_id, "新装配")
+            .expect("rename assembly");
+        let new_assembly_path = workspace
+            .assembly_paths
+            .get(&assembly_id)
+            .cloned()
+            .expect("new assembly path");
+        assert_eq!(
+            new_assembly_path.file_name().unwrap().to_string_lossy(),
+            "新装配.assembly.json"
+        );
+        assert!(new_assembly_path.is_file());
+        assert!(!old_assembly_path.exists());
+        let reopened = open_at(&root);
+        let reopened_project = reopened.active_project().expect("reopened project");
+        assert!(reopened_project.parts.iter().any(|part| part.id == part_id));
+        assert_eq!(
+            reopened_project
+                .assemblies
+                .iter()
+                .find(|assembly| assembly.id == assembly_id)
+                .map(|assembly| assembly.name.as_str()),
+            Some("新装配")
+        );
+
+        workspace
+            .delete_assembly(&assembly_id)
+            .expect("delete assembly");
+        assert!(!new_assembly_path.exists());
+        let reopened = open_at(&root);
+        assert!(!reopened
+            .active_project()
+            .unwrap()
+            .assemblies
+            .iter()
+            .any(|assembly| assembly.id == assembly_id));
     }
 
     #[test]

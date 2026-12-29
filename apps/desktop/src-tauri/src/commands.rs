@@ -1,13 +1,21 @@
 use crate::error::ApiError;
 use crate::state::{AppState, DshStatus};
 use d2e_core::{
-    ConstraintKind, GeometryExport, PartGeometryView, Project, ProjectFileNode, ProjectTemplate,
+    ConstraintKind, GeometryExport, PartGeometryView, Project, ProjectExportResult,
+    ProjectFileNode, ProjectTemplate,
 };
 use d2e_plugin_api::RegisteredPlugin;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Process information sourced from Tauri at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -75,12 +83,50 @@ fn remember_projects_root(app: &AppHandle, root: &Path) {
     }
 }
 
+/// Shared native folder picker. Callers are host-owned commands only, so the
+/// webview never receives direct dialog, filesystem or shell permissions.
+fn pick_folder(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    title: &str,
+    initial_dir: Option<PathBuf>,
+) -> Option<String> {
+    let mut builder = app.dialog().file().set_title(title);
+    if let Some(directory) = initial_dir.filter(|path| path.is_dir()) {
+        builder = builder.set_directory(directory);
+    }
+    builder
+        .set_parent(window)
+        .blocking_pick_folder()
+        .and_then(|file| file.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn picker_initial_dir(initial_dir: Option<&str>) -> Option<PathBuf> {
+    initial_dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Return the snapshot already loaded during Tauri setup. Startup is instant
 /// because the workspace is not scanned twice; `refresh_workspace` still
 /// performs a full disk rescan.
 #[tauri::command]
 pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<AppSnapshot, ApiError> {
     AppSnapshot::build(&app, state.inner(), false)
+}
+
+/// Reveal the main window once the frontend has painted its startup screen.
+///
+/// The window starts hidden so WebView2 never exposes its blank white surface
+/// while the page is loading. A Rust-side fallback timer in `lib.rs` reveals
+/// the window anyway if the frontend fails to call this command.
+#[tauri::command]
+pub fn reveal_main_window(window: tauri::WebviewWindow) -> Result<(), ApiError> {
+    window
+        .show()
+        .map_err(|error| ApiError::new("window_show_failed", format!("无法显示主窗口：{error}")))
 }
 
 /// Rescan the projects root from disk (so externally added, changed or
@@ -169,20 +215,32 @@ pub async fn pick_projects_root(
     window: tauri::WebviewWindow,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, ApiError> {
-    let mut builder = app.dialog().file().set_title("选择项目根目录");
-    if let Some(directory) = initial_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_dir())
-    {
-        builder = builder.set_directory(directory);
-    }
-    let picked = builder.set_parent(&window).blocking_pick_folder();
-    Ok(picked
-        .and_then(|file| file.into_path().ok())
-        .map(|path| path.to_string_lossy().into_owned()))
+    Ok(pick_folder(
+        &app,
+        &window,
+        "选择项目根目录",
+        picker_initial_dir(initial_dir.as_deref()),
+    ))
+}
+
+/// Open the native folder picker for the destination of an export. The
+/// initial folder defaults to the selected project's `exports/` directory.
+#[tauri::command]
+pub async fn pick_export_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let initial = picker_initial_dir(initial_dir.as_deref())
+        .or_else(|| state.project_export_directory(project_id.as_deref()).ok());
+    Ok(pick_folder(
+        &app,
+        &window,
+        "选择导出文件夹",
+        initial,
+    ))
 }
 
 /// Switch the active persisted project and return the new snapshot.
@@ -218,6 +276,138 @@ pub fn create_assembly(
 ) -> Result<AppSnapshot, ApiError> {
     state.create_assembly(&name)?;
     AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Create an empty folder under the active project and return the refreshed
+/// tree snapshot.
+#[tauri::command]
+pub fn create_project_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    parent_path: String,
+    name: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.create_project_folder(&parent_path, &name)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Rename an unmanaged file or folder and return the refreshed snapshot.
+#[tauri::command]
+pub fn rename_project_entry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    new_name: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.rename_project_entry(&path, &new_name)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Delete an unmanaged file or folder and return the refreshed snapshot.
+#[tauri::command]
+pub fn delete_project_entry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.delete_project_entry(&path)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Rename a part (display name, folder and geometry folder).
+#[tauri::command]
+pub fn rename_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    part_id: String,
+    name: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.rename_part(&part_id, &name)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Delete an unreferenced part and its geometry artifacts.
+#[tauri::command]
+pub fn delete_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    part_id: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.delete_part(&part_id)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Rename an assembly (display name and managed file).
+#[tauri::command]
+pub fn rename_assembly(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    assembly_id: String,
+    name: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.rename_assembly(&assembly_id, &name)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Delete an assembly and its managed file.
+#[tauri::command]
+pub fn delete_assembly(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    assembly_id: String,
+) -> Result<AppSnapshot, ApiError> {
+    state.delete_assembly(&assembly_id)?;
+    AppSnapshot::build(&app, state.inner(), true)
+}
+
+/// Open the containing folder of a project entry (or the entry itself when it
+/// is a folder) in the operating system's file manager.
+#[tauri::command]
+pub fn reveal_project_entry(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), ApiError> {
+    let resolved = state.resolve_project_entry_path(&path)?;
+    let directory = if resolved.is_dir() {
+        resolved
+    } else {
+        resolved
+            .parent()
+            .ok_or_else(|| ApiError::new("reveal_failed", "无法确定该文件的所在文件夹。"))?
+            .to_path_buf()
+    };
+    open_in_file_manager(&directory)
+}
+
+fn shell_visible_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn open_in_file_manager(directory: &Path) -> Result<(), ApiError> {
+    let target = shell_visible_path(directory);
+    #[cfg(windows)]
+    let result = {
+        let mut command = Command::new("explorer.exe");
+        command.arg(&target);
+        // explorer.exe is a GUI process, but keep every shell launch free of
+        // an intermediate console window on Windows.
+        command.creation_flags(CREATE_NO_WINDOW);
+        command.spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(&target).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(&target).spawn();
+    result
+        .map(|_| ())
+        .map_err(|error| ApiError::new("reveal_failed", format!("无法打开文件夹：{error}")))
 }
 
 /// Add a persisted instance of an existing part to an assembly of the active
@@ -342,7 +532,7 @@ pub fn read_part_glb(state: State<'_, AppState>, part_id: String) -> Result<Vec<
     state.read_part_glb(&part_id)
 }
 
-/// Export the saved `model.sculta` of a part as STL or 3MF into
+/// Export the saved `model.sculta` of a part as STEP, GLB, STL or 3MF into
 /// `exports/<sanitized part name>.<ext>` and return
 /// `{ format, path, relativePath, bytes }`.
 #[tauri::command]
@@ -350,8 +540,36 @@ pub async fn export_part_geometry(
     state: State<'_, AppState>,
     part_id: String,
     format: String,
+    destination: Option<String>,
 ) -> Result<GeometryExport, ApiError> {
-    state.export_part_geometry(part_id, format).await
+    match destination {
+        Some(destination) => {
+            state
+                .export_part_geometry_to(part_id, format, Some(PathBuf::from(destination)))
+                .await
+        }
+        None => state.export_part_geometry(part_id, format).await,
+    }
+}
+
+/// Export the active project as one delivery ZIP with the requested formats
+/// (`step`, `glb`, `stl`, `3mf`). STEP and GLB include placed assembly files;
+/// every selected format also includes one file per part. Returns the archive
+/// path and its per-format file manifest.
+#[tauri::command]
+pub async fn export_project_bundle(
+    state: State<'_, AppState>,
+    formats: Vec<String>,
+    destination: Option<String>,
+) -> Result<ProjectExportResult, ApiError> {
+    match destination {
+        Some(destination) => {
+            state
+                .export_project_bundle_to(formats, Some(PathBuf::from(destination)))
+                .await
+        }
+        None => state.export_project_bundle(formats).await,
+    }
 }
 
 /// Read-only DSH plugin presence for the UI connection indicator. `connected`

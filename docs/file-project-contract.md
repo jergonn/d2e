@@ -132,6 +132,22 @@ interface ProjectFileNode {
   commands update the one affected assembly file and, if needed, `project.json`.
   `set_projects_root` switches to another existing projects root without
   creating anything; it returns a full snapshot and persists the selection.
+- `create_project_folder`, `rename_project_entry` and `delete_project_entry`
+  manage unmanaged files/folders in the active project. Protected entries
+  (`project.json`, the `parts`/`assemblies`/`drawings`/`exports`/`history`
+  folders themselves, the `geometry` tree and managed part/assembly content)
+  are rejected. `rename_part`/`delete_part` and
+  `rename_assembly`/`delete_assembly` are the semantic operations for managed
+  entities and keep in-memory state and files in sync. Part deletion is
+  rejected while an assembly instance references the part; renaming a part
+  also renames its folder and geometry folder without changing its id. All
+  mutating tree commands return a fresh snapshot and participate in undo.
+- `export_part_geometry` and `export_project_bundle` accept an optional
+  absolute destination folder. Without it they keep writing under the active
+  project's `exports/` folder. A custom destination is created if missing and
+  the result's `relativePath` is then just the file name; `path` remains the
+  absolute written path. Automation routes continue to use the default
+  `exports/` folder.
 - Startup loads the workspace once; `bootstrap` returns that cached snapshot
   without rescanning. `refresh_workspace` rescans the projects root from disk
   and returns a fresh snapshot; the Explorer refresh control and the
@@ -163,6 +179,13 @@ interface ProjectFileNode {
 - Folder chevrons expand/collapse by `path`; clicking a `part` or `assembly`
   node opens/activates its existing editor tab. Other files are shown
   truthfully and are not clickable if they have no editor yet.
+- Right-clicking the project root, a folder, a file or a managed
+  part/assembly opens a context menu. Folder/root menus offer expand/collapse,
+  new part/assembly, new folder, refresh, reveal in the system file manager
+  and copy full path. Managed entities can be opened, renamed and deleted;
+  unmanaged files/folders can be renamed and deleted. Destructive actions ask
+  for confirmation and display backend errors inline. The menu is also
+  available from the keyboard via the Context Menu key or Shift+F10.
 - Show the actual `projectsRoot` path near the explorer header (with tooltip)
   along with a **更改** action that picks another root containing existing
   projects, and a refresh affordance that calls `refresh_workspace`. Project creation
@@ -184,6 +207,6 @@ interface ProjectFileNode {
 - Merging projects from several roots into one project list. Only one projects
   root is active at a time; switching location changes which projects are
   listed, while old folders remain usable by selecting them again.
-- File watchers, rename/delete/duplicate commands, undo/redo, and automatic
-  live reload when an external editor changes a file (manual refresh via
-  `refresh_workspace` is available).
+- File watchers, project-folder-level rename/delete/duplicate commands and
+  automatic live reload when an external editor changes a file (manual
+  refresh via `refresh_workspace` is available).

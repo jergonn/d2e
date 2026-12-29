@@ -1,9 +1,10 @@
 use crate::error::ApiError;
 use crate::sculta_bin::{resolve_sculta_binary, ScultaSearch};
 use d2e_core::{
-    run_part_export, run_sculta_generation, ConstraintKind, CoreError, GeometryExport,
-    PartExportJob, PartGeometryView, PartScriptJob, PreparedPartGeometry, Project, ProjectFileNode,
-    ProjectTemplate, Workspace, WorkspaceWarning,
+    run_part_export, run_project_export, run_sculta_generation, ConstraintKind, CoreError,
+    GeometryExport, PartExportJob, PartGeometryView, PartScriptJob, PreparedPartGeometry, Project,
+    ProjectExportResult, ProjectFileNode, ProjectTemplate, Workspace, WorkspaceWarning,
+    EXPORTS_DIR_NAME,
 };
 use d2e_plugin_api::{PluginRegistry, RegisteredPlugin, RegistryError};
 use d2e_plugin_demo::DemoPlugin;
@@ -258,7 +259,6 @@ impl AppState {
         Ok(())
     }
 
-
     /// Return the snapshot loaded at startup without rescanning the disk.
     pub fn snapshot_data_cached(&self) -> Result<SnapshotData, ApiError> {
         let workspace = self.lock_workspace()?;
@@ -451,6 +451,67 @@ impl AppState {
     pub fn create_assembly(&self, name: &str) -> Result<(), ApiError> {
         self.lock_workspace()?.create_assembly(name)?;
         Ok(())
+    }
+
+    /// Create an empty folder below the active project and return its
+    /// project-relative path.
+    pub fn create_project_folder(
+        &self,
+        parent_rel_path: &str,
+        name: &str,
+    ) -> Result<String, ApiError> {
+        Ok(self
+            .lock_workspace()?
+            .create_project_folder(parent_rel_path, name)?)
+    }
+
+    /// Rename an unmanaged project entry and return its new relative path.
+    pub fn rename_project_entry(
+        &self,
+        rel_path: &str,
+        new_name: &str,
+    ) -> Result<String, ApiError> {
+        Ok(self
+            .lock_workspace()?
+            .rename_project_entry(rel_path, new_name)?)
+    }
+
+    /// Delete an unmanaged project file or folder.
+    pub fn delete_project_entry(&self, rel_path: &str) -> Result<(), ApiError> {
+        self.lock_workspace()?.delete_project_entry(rel_path)?;
+        Ok(())
+    }
+
+    /// Rename a part (display name and managed folders).
+    pub fn rename_part(&self, part_id: &str, name: &str) -> Result<(), ApiError> {
+        self.lock_workspace()?.rename_part(part_id, name)?;
+        Ok(())
+    }
+
+    /// Delete an unreferenced part and its geometry artifacts.
+    pub fn delete_part(&self, part_id: &str) -> Result<(), ApiError> {
+        self.lock_workspace()?.delete_part(part_id)?;
+        Ok(())
+    }
+
+    /// Rename an assembly and its managed file.
+    pub fn rename_assembly(&self, assembly_id: &str, name: &str) -> Result<(), ApiError> {
+        self.lock_workspace()?.rename_assembly(assembly_id, name)?;
+        Ok(())
+    }
+
+    /// Delete an assembly and its file.
+    pub fn delete_assembly(&self, assembly_id: &str) -> Result<(), ApiError> {
+        self.lock_workspace()?.delete_assembly(assembly_id)?;
+        Ok(())
+    }
+
+    /// Canonical absolute path of a project entry for host-owned reveal
+    /// actions. An empty relative path refers to the project folder.
+    pub fn resolve_project_entry_path(&self, rel_path: &str) -> Result<PathBuf, ApiError> {
+        Ok(self
+            .lock_workspace()?
+            .resolve_project_entry_path(rel_path)?)
     }
 
     /// Add a part instance to an assembly of the active project and persist
@@ -653,13 +714,108 @@ impl AppState {
         part_id: String,
         format: String,
     ) -> Result<GeometryExport, ApiError> {
+        self.export_part_geometry_to(part_id, format, None).await
+    }
+
+    /// Export the saved part script to the default `exports/` folder or to a
+    /// user-selected absolute destination directory.
+    pub async fn export_part_geometry_to(
+        &self,
+        part_id: String,
+        format: String,
+        destination: Option<PathBuf>,
+    ) -> Result<GeometryExport, ApiError> {
+        let destination = destination
+            .as_deref()
+            .map(validate_export_destination)
+            .transpose()?;
         let (before, job) = {
             let workspace = self.lock_workspace()?;
             let before = workspace.capture_delta_for_host()?;
-            let job = workspace.plan_part_export(&part_id, &format)?;
+            let job = workspace.plan_part_export_to(&part_id, &format, destination.as_deref())?;
             (before, job)
         };
         let export = self.run_part_export_job(job).await?;
+        self.lock_workspace()?.record_delta_for_host(before)?;
+        Ok(export)
+    }
+
+    /// Plan a delivery ZIP for the active project, then run Sculta and package
+    /// the archive on the blocking pool without holding the workspace lock.
+    pub async fn export_project_bundle(
+        &self,
+        formats: Vec<String>,
+    ) -> Result<ProjectExportResult, ApiError> {
+        self.export_project_bundle_to(formats, None).await
+    }
+
+    /// Export the active project delivery ZIP to the default `exports/` folder
+    /// or to a user-selected absolute destination directory.
+    pub async fn export_project_bundle_to(
+        &self,
+        formats: Vec<String>,
+        destination: Option<PathBuf>,
+    ) -> Result<ProjectExportResult, ApiError> {
+        let destination = destination
+            .as_deref()
+            .map(validate_export_destination)
+            .transpose()?;
+        let (before, job) = {
+            let workspace = self.lock_workspace()?;
+            let before = workspace.capture_delta_for_host()?;
+            let job = workspace.plan_project_export_to(&formats, destination.as_deref())?;
+            (before, job)
+        };
+        let binary = self.resolve_sculta_binary()?;
+        let export_job = job.clone();
+        let export =
+            tauri::async_runtime::spawn_blocking(move || run_project_export(&export_job, &binary))
+                .await
+                .map_err(|_| ApiError::new("export_failed", "项目导出任务未能完成，请重试。"))?
+                .map_err(ApiError::from)?;
+        self.lock_workspace()?.record_delta_for_host(before)?;
+        Ok(export)
+    }
+
+    /// Directory used as the starting point for the export folder picker:
+    /// a project's `exports/` folder when it exists, otherwise its project
+    /// folder.
+    pub fn project_export_directory(&self, project_id: Option<&str>) -> Result<PathBuf, ApiError> {
+        let workspace = self.lock_workspace()?;
+        let id = project_id.unwrap_or_else(|| workspace.active_project_id());
+        if !workspace.projects().iter().any(|project| project.id == id) {
+            return Err(CoreError::ProjectNotFound(id.to_owned()).into());
+        }
+        let project_dir = workspace.root().join(id);
+        let exports = project_dir.join(EXPORTS_DIR_NAME);
+        Ok(if exports.is_dir() { exports } else { project_dir })
+    }
+
+    /// Automation-scoped delivery export. The planned job pins absolute paths
+    /// for the selected project, so Sculta and ZIP work runs without the
+    /// workspace lock and cannot be redirected by a later UI project switch.
+    pub(crate) async fn export_project_bundle_scoped<F>(
+        &self,
+        project_id: Option<&str>,
+        parse: F,
+    ) -> Result<ProjectExportResult, ApiError>
+    where
+        F: FnOnce() -> Result<Vec<String>, ApiError>,
+    {
+        let (before, job) = {
+            let mut workspace = self.lock_workspace()?;
+            select_project_for_automation(&mut workspace, project_id)?;
+            let formats = parse()?;
+            let before = workspace.capture_delta_for_host()?;
+            let job = workspace.plan_project_export(&formats)?;
+            (before, job)
+        };
+        let binary = self.resolve_sculta_binary()?;
+        let export =
+            tauri::async_runtime::spawn_blocking(move || run_project_export(&job, &binary))
+                .await
+                .map_err(|_| ApiError::new("export_failed", "项目导出任务未能完成，请重试。"))?
+                .map_err(ApiError::from)?;
         self.lock_workspace()?.record_delta_for_host(before)?;
         Ok(export)
     }
@@ -784,6 +940,37 @@ fn validate_projects_root(path: &Path) -> Result<PathBuf, ApiError> {
         return Err(ApiError::new(
             "invalid_projects_root",
             format!("项目位置不是文件夹：{trimmed}"),
+        ));
+    }
+    Ok(candidate)
+}
+
+/// Validate an optional user-selected export destination. `None` means the
+/// project's default `exports/` folder. A custom destination must be an
+/// absolute path and, if it already exists, a directory.
+fn validate_export_destination(path: &Path) -> Result<PathBuf, ApiError> {
+    let raw = path.to_string_lossy();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            "invalid_export_destination",
+            "请选择导出文件夹，或恢复为项目默认的 exports 目录。",
+        ));
+    }
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.is_absolute() {
+        return Err(ApiError::new(
+            "invalid_export_destination",
+            format!("导出位置必须是绝对路径：{trimmed}"),
+        ));
+    }
+    if candidate.exists() && !candidate.is_dir() {
+        return Err(ApiError::new(
+            "invalid_export_destination",
+            format!("导出位置不是文件夹：{trimmed}"),
         ));
     }
     Ok(candidate)
@@ -1098,7 +1285,10 @@ mod tests {
             .expect("switch back to the original root");
         let snapshot = state.snapshot_data().expect("snapshot");
         assert_eq!(snapshot.projects_root, old_root.to_string_lossy());
-        assert!(snapshot.projects.iter().any(|project| project.name == "遥控车底盘"));
+        assert!(snapshot
+            .projects
+            .iter()
+            .any(|project| project.name == "遥控车底盘"));
         assert!(old_root.join("遥控车底盘/project.json").is_file());
 
         let empty_root = dir.path.join("empty-root");
@@ -2279,8 +2469,27 @@ mod tests {
         assert!(fs::read(&three_mf_path)
             .expect("3MF bytes")
             .starts_with(b"PK\x03\x04"));
-        let unknown_export = tauri::async_runtime::block_on(
+        let step = tauri::async_runtime::block_on(
             state.export_part_geometry("part-0001".into(), "step".into()),
+        )
+        .expect("export STEP");
+        assert_eq!(step.format, "step");
+        assert_eq!(step.relative_path, "exports/底盘.step");
+        assert!(step.bytes > 0);
+        assert!(fs::read(project_dir.join("exports/底盘.step"))
+            .expect("STEP bytes")
+            .starts_with(b"ISO-10303-21;"));
+        let glb_export = tauri::async_runtime::block_on(
+            state.export_part_geometry("part-0001".into(), "glb".into()),
+        )
+        .expect("export GLB");
+        assert_eq!(glb_export.format, "glb");
+        assert_eq!(glb_export.relative_path, "exports/底盘.glb");
+        assert!(fs::read(project_dir.join("exports/底盘.glb"))
+            .expect("GLB bytes")
+            .starts_with(b"glTF"));
+        let unknown_export = tauri::async_runtime::block_on(
+            state.export_part_geometry("part-0001".into(), "obj".into()),
         )
         .expect_err("unknown export format is rejected");
         assert_eq!(unknown_export.code, "export_failed");
@@ -2333,6 +2542,95 @@ mod tests {
                 .expect("restored snapshot")
                 .geometries,
             vec![view]
+        );
+    }
+
+    #[test]
+    fn exports_can_write_to_a_chosen_destination_directory() {
+        let Some(binary) = bundled_sculta_binary() else {
+            eprintln!("skipping host Sculta test: .tools/sculta/extracted/sculta.exe missing");
+            return;
+        };
+        let dir = TempDir::new("export-destination");
+        let root = dir.workspace_path();
+        let mut state = bootstrap_temp(&dir);
+        state.set_sculta_binary_for_tests(&binary);
+        let script = chassis_script_text();
+        tauri::async_runtime::block_on(
+            state.generate_part_geometry("part-0001".into(), script.clone()),
+        )
+        .expect("seed part generates");
+
+        let project_exports = root.join("遥控车底盘").join("exports");
+        let part_destination = dir.path.join("chosen part exports");
+        let part_export = tauri::async_runtime::block_on(state.export_part_geometry_to(
+            "part-0001".into(),
+            "stl".into(),
+            Some(part_destination.clone()),
+        ))
+        .expect("export STL to a chosen destination");
+        let part_path = PathBuf::from(&part_export.path);
+        assert_eq!(part_path.parent(), Some(part_destination.as_path()));
+        assert_eq!(part_export.format, "stl");
+        assert!(part_path.is_file());
+        assert!(part_export.relative_path.ends_with(".stl"));
+        assert!(!part_export.relative_path.contains('/'));
+        assert!(
+            !project_exports.join(&part_export.relative_path).exists(),
+            "a custom destination must not also write into the project exports folder"
+        );
+
+        let relative = tauri::async_runtime::block_on(state.export_part_geometry_to(
+            "part-0001".into(),
+            "stl".into(),
+            Some(PathBuf::from("relative-destination")),
+        ))
+        .expect_err("relative export destinations are rejected");
+        assert_eq!(relative.code, "invalid_export_destination");
+        let file = dir.path.join("not-an-export-directory.txt");
+        fs::write(&file, b"x").expect("write regular file");
+        let not_a_folder = tauri::async_runtime::block_on(state.export_part_geometry_to(
+            "part-0001".into(),
+            "stl".into(),
+            Some(file),
+        ))
+        .expect_err("file export destinations are rejected");
+        assert_eq!(not_a_folder.code, "invalid_export_destination");
+
+        // A project delivery ZIP uses the same chosen destination.
+        state.create_project("导出测试").expect("create empty project");
+        state.create_part("零件甲").expect("create part for export");
+        let part_id = state
+            .snapshot_data()
+            .expect("snapshot")
+            .projects
+            .iter()
+            .find(|project| project.id == "导出测试")
+            .and_then(|project| project.parts.first())
+            .map(|part| part.id.clone())
+            .expect("created part exists");
+        tauri::async_runtime::block_on(
+            state.generate_part_geometry(part_id, script),
+        )
+        .expect("created part generates");
+        let bundle_destination = dir.path.join("chosen bundle exports");
+        let bundle = tauri::async_runtime::block_on(state.export_project_bundle_to(
+            vec!["stl".into()],
+            Some(bundle_destination.clone()),
+        ))
+        .expect("export project ZIP to a chosen destination");
+        let bundle_path = PathBuf::from(&bundle.path);
+        assert_eq!(bundle_path.parent(), Some(bundle_destination.as_path()));
+        assert!(bundle_path.is_file());
+        assert!(bundle_path.extension().is_some_and(|extension| extension == "zip"));
+        assert!(!bundle.relative_path.contains('/'));
+        assert!(
+            !root
+                .join("导出测试")
+                .join("exports")
+                .join(&bundle.relative_path)
+                .exists(),
+            "a custom destination must not also write the ZIP into project exports"
         );
     }
 

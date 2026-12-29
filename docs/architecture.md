@@ -66,6 +66,7 @@ d2e Tauri process ── AppState ── Workspace (Mutex) ── pure-file proj
 
 - Domain types are serializable with camelCase wire names: `Project`, `Part`, `Anchor`, `Assembly`, `AssemblyInstance`, `Transform`, `AssemblyConstraint`, `ConstraintKind`.
 - `Workspace` is the single owner of the in-memory projects and their on-disk representation. Project ids are folder names. Writes are atomic.
+- The explorer's context menu is backed by core operations: unmanaged project entries can be created, renamed and deleted, while parts and assemblies use semantic rename/delete commands that keep in-memory state, managed folders/files and undo checkpoints in sync. Protected paths (`project.json`, core folders, generated geometry and managed entities) are rejected by generic file operations. Geometry/profile exports accept an optional absolute destination folder; without it they keep writing under the project's `exports/` folder.
 - The store seeds a sample project on an empty root opened at startup and can import the old `workspace.json` layout when no valid project exists. Project creation accepts `ProjectTemplate::Empty` (default skeleton) or `ProjectTemplate::SampleAssembly`, which copies the built-in `遥控车底盘` seed's 5 parts, 1 assembly, 1 constraint and next id 13 into a new ordinary project. Choosing another absolute folder as the location for a new project opens that root without seeding or migrating, creates the project there, swaps it into `AppState` and persists `projects-root.json`; files at the old root stay untouched. Switching back to an existing root uses `set_projects_root`, which requires at least one valid project in the target. Undo/redo history is scoped per projects root.
 - Tauri state holds the workspace behind a mutex. Mutations return success only after persistence. A failed solver/validation path leaves files unchanged.
 - `AppState` in the desktop host adds Sculta executable resolution, geometry generation/export, and the plugin registry. It no longer owns AI settings.
@@ -84,7 +85,10 @@ The solver positions the child relative to the parent. Cycles, contradictory con
 
 - A part's recipe is `parts/<folder>/model.sculta`; Sculta is bundled and resolved by `sculta_bin.rs` (`D2E_SCULTA_BIN`, bundled resources, development fallback).
 - `generate_part_geometry` validates and saves the recipe, then invokes Sculta on a blocking worker. The workspace lock is not held across the external process. A successful single watertight solid is committed atomically under `geometry/<folder>/`.
-- `export_part_geometry` exports the saved recipe to STL or 3MF under `exports/` and reports `{ format, path, relativePath, bytes }`.
+- `export_part_geometry` exports the saved recipe to STEP, GLB, STL or 3MF (via `Sculta::export`) or to a four-view PDF/SVG/DXF engineering drawing (via `Sculta::draw`) under `exports/` and reports `{ format, path, relativePath, bytes }`.
+- `export_project_bundle` validates the active project, produces every selected per-part format through `Sculta::export`, builds one placed STEP/GLB scene per assembly from the generated part GLBs and rigid instance transforms (via Sculta's restricted `--allow-import-dir` mode), renders each selected PDF/SVG/DXF four-view drawing from that scene, adds a generated README and packages everything into one ZIP under `exports/`. The blocking work runs off-lock from an owned plan.
+- Engineering drawings contain front, right, top and isometric wireframes with overall dimensions and a title block. They are reference-level drawings: no full dimensional tolerances, GD&T, surface finish, BOM or production approval data are invented.
+- The only offered export formats are glTF/GLB, STL, 3MF and AP214 STEP. STEP is a tessellated polyhedral B-Rep: it is useful for viewing, measuring, placement and boundary reference in SolidWorks/UG, but it is not a native parametric feature model. The dialog states this limitation; genuinely editable CAD features must be rebuilt in the target CAD system.
 - Geometry failures leave the previous artifacts in place while the newly saved recipe may remain. Callers must read current state before retrying.
 - The frontend viewport loads the generated GLB via the Tauri `read_part_glb` command and renders real assembly instances at their solved transforms. Parts without geometry show a clear placeholder.
 
@@ -94,7 +98,7 @@ The solver positions the child relative to the parent. Cycles, contradictory con
 
 - project lifecycle: `bootstrap`, `refresh_workspace`, `create_project`, `create_project_from_template`, `switch_project`;
 - part/assembly edits: `create_part`, `create_assembly`, `add_assembly_instance`, `remove_assembly_instance`, `set_instance_transform`, `set_instance_fixed`, `add_assembly_constraint`, `remove_assembly_constraint`;
-- geometry: `load_part_script`, `generate_part_geometry`, `read_part_glb`, `export_part_geometry`.
+- geometry/export: `load_part_script`, `generate_part_geometry`, `read_part_glb`, `export_part_geometry`, `export_project_bundle`.
 
 `bootstrap` returns the snapshot loaded during Tauri setup without rescanning; `refresh_workspace` rescans the projects root from disk. Each mutating command returns a full snapshot for the React client. Errors are serializable `{ code, message }` values. The UI is single-source-of-truth: it replaces its snapshot with the host result rather than applying optimistic transforms.
 

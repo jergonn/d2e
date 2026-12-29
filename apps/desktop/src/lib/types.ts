@@ -146,14 +146,42 @@ export interface AppSnapshot {
   geometries: PartGeometryView[];
 }
 
-export type ExportFormat = "stl" | "3mf";
+export type ExportFormat = "step" | "glb" | "stl" | "3mf" | "pdf" | "svg" | "dxf";
 
-/** Result of `export_part_geometry`; `path` is absolute, `relativePath` project-relative. */
+/**
+ * Result of `export_part_geometry`. `path` is absolute; `relativePath` is
+ * project-relative for the default `exports/` destination and just the file
+ * name when the user chose another folder.
+ */
 export interface ExportResult {
   format: ExportFormat;
   path: string;
   relativePath: string;
   bytes: number;
+}
+
+/** One file stored inside a project delivery ZIP. */
+export interface ProjectExportFile {
+  /** Path inside the package folder, with POSIX separators. */
+  path: string;
+  /** `step`, `glb`, `stl`, `3mf`, or `md` for the generated README. */
+  format: string;
+  /** `assembly`, `part`, or `readme`. */
+  kind: string;
+  bytes: number;
+}
+
+/** Result of `export_project_bundle`: one ZIP under `exports/` or a chosen folder. */
+export interface ProjectExportResult {
+  /** Absolute path of the generated ZIP. */
+  path: string;
+  /** Project-relative path such as `exports/旋风冲锋_交付包_STEP-GLB.zip`. */
+  relativePath: string;
+  bytes: number;
+  /** Top-level folder inside the ZIP. */
+  packageFolder: string;
+  formats: string[];
+  files: ProjectExportFile[];
 }
 
 /** Rejection value of every Tauri command (Rust `ApiError`). */

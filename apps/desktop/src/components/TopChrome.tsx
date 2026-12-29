@@ -18,6 +18,7 @@ import {
   FolderPlusIcon,
   InfoIcon,
   LayoutIcon,
+  PackageIcon,
   PaletteIcon,
   PanelRightIcon,
   PluginIcon,
@@ -66,6 +67,7 @@ interface TopChromeProps {
   projectName: string | null;
   busy: boolean;
   canCreateAsset: boolean;
+  canExport: boolean;
   canCloseTab: boolean;
   explorerVisible: boolean;
   detailsVisible: boolean;
@@ -74,6 +76,7 @@ interface TopChromeProps {
   onUndo: () => void;
   onRedo: () => void;
   onRefresh: () => void;
+  onOpenExport: () => void;
   onOpenProject: () => void;
   onCloseActiveTab: () => void;
   onToggleView: (key: ViewSettingKey) => void;
@@ -101,6 +104,7 @@ export default function TopChrome({
   projectName,
   busy,
   canCreateAsset,
+  canExport,
   canCloseTab,
   explorerVisible,
   detailsVisible,
@@ -109,6 +113,7 @@ export default function TopChrome({
   onUndo,
   onRedo,
   onRefresh,
+  onOpenExport,
   onOpenProject,
   onCloseActiveTab,
   onToggleView,
@@ -188,6 +193,13 @@ export default function TopChrome({
           icon: <RefreshIcon aria-hidden="true" />,
           shortcut: shortcut("save"),
           onSelect: onRefresh,
+        },
+        {
+          type: "item",
+          label: "导出项目或零件…",
+          icon: <PackageIcon aria-hidden="true" />,
+          disabled: busy || !canExport,
+          onSelect: onOpenExport,
         },
         { type: "separator" },
         {

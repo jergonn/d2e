@@ -6,7 +6,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import type { AppSnapshot, ProjectFileNode } from "../lib/types";
+import { createPortal } from "react-dom";
+import type { AppSnapshot, Project, ProjectFileNode } from "../lib/types";
 import {
   TREE_ROOT_KEY,
   ancestorFolderPaths,
@@ -31,6 +32,7 @@ import {
   FolderPlusIcon,
   PackageIcon,
   RefreshIcon,
+  TrashIcon,
 } from "./icons";
 
 interface ExplorerProps {
@@ -53,11 +55,72 @@ interface ExplorerProps {
   onOpenNewProject: () => void;
   onSwitchProject: (projectId: string) => Promise<boolean>;
   onCreateAsset: (kind: AssetKind, name: string) => Promise<boolean>;
+  onCreateFolder: (parentPath: string, name: string) => Promise<string | null>;
+  onRenameEntry: (path: string, newName: string) => Promise<string | null>;
+  onDeleteEntry: (path: string) => Promise<string | null>;
+  onRenamePart: (partId: string, name: string) => Promise<string | null>;
+  onDeletePart: (partId: string) => Promise<string | null>;
+  onRenameAssembly: (assemblyId: string, name: string) => Promise<string | null>;
+  onDeleteAssembly: (assemblyId: string) => Promise<string | null>;
+  onRevealEntry: (path: string) => Promise<void>;
+  onNotify: (message: string) => void;
   onDismissAssetError: () => void;
   onDismissRefreshError: () => void;
 }
 
 const ROOT_GROUP_ID = "tree-group-root";
+
+interface TreeEntity {
+  kind: AssetKind;
+  id: string;
+  path: string;
+  name: string;
+}
+
+type TreeMenuState =
+  | { x: number; y: number; type: "root" | "blank" }
+  | { x: number; y: number; type: "node"; node: ProjectFileNode };
+
+type TreeMenuTarget = { type: "root" | "blank" } | { type: "node"; node: ProjectFileNode };
+
+type TreePromptState =
+  | {
+      kind: "new-folder";
+      title: string;
+      initial: string;
+      placeholder: string;
+      confirmLabel: string;
+      parentPath: string;
+    }
+  | {
+      kind: "rename-entry";
+      title: string;
+      initial: string;
+      placeholder: string;
+      confirmLabel: string;
+      path: string;
+    }
+  | {
+      kind: "rename-part";
+      title: string;
+      initial: string;
+      placeholder: string;
+      confirmLabel: string;
+      partId: string;
+    }
+  | {
+      kind: "rename-assembly";
+      title: string;
+      initial: string;
+      placeholder: string;
+      confirmLabel: string;
+      assemblyId: string;
+    };
+
+type TreeDeleteTarget =
+  | { kind: "entry"; path: string; label: string; isFolder: boolean }
+  | { kind: "part"; partId: string; label: string }
+  | { kind: "assembly"; assemblyId: string; label: string };
 
 function childrenOf(node: ProjectFileNode): ProjectFileNode[] {
   return Array.isArray(node.children) ? node.children : [];
@@ -74,6 +137,116 @@ function isInteractiveNode(node: ProjectFileNode): boolean {
       typeof node.entityId === "string" &&
       node.entityId.length > 0)
   );
+}
+
+function joinProjectFsPath(projectsRoot: string, projectId: string, relPath: string): string {
+  const root = projectsRoot.replace(/[\\/]+$/, "");
+  if (root === "") {
+    return relPath;
+  }
+  const separator = root.includes("\\") || /^[A-Za-z]:/.test(root) ? "\\" : "/";
+  const base = `${root}${separator}${projectId}`;
+  return relPath === "" ? base : `${base}${separator}${relPath.split("/").join(separator)}`;
+}
+
+function collectManagedPartFolders(files: ProjectFileNode[]): Set<string> {
+  const partsFolder = files.find((node) => node.kind === "folder" && node.path === "parts");
+  const folders = new Set<string>();
+  for (const child of partsFolder?.children ?? []) {
+    if (
+      child.kind === "folder" &&
+      child.children.some(
+        (grandchild) =>
+          grandchild.name === "part.json" &&
+          grandchild.kind === "part" &&
+          typeof grandchild.entityId === "string" &&
+          grandchild.entityId.length > 0,
+      )
+    ) {
+      folders.add(child.path);
+    }
+  }
+  return folders;
+}
+
+function isProtectedTreePath(path: string, managedPartFolders: Set<string>): boolean {
+  const segments = path.split("/");
+  if (segments[0] === "project.json" && segments.length === 1) {
+    return true;
+  }
+  if (segments[0] === "geometry") {
+    return true;
+  }
+  if (segments[0] === "parts") {
+    if (segments.length === 1) {
+      return true;
+    }
+    if (managedPartFolders.has(`${segments[0]}/${segments[1]}`)) {
+      return true;
+    }
+  }
+  if (segments[0] === "assemblies") {
+    if (segments.length === 1) {
+      return true;
+    }
+    if (segments.length >= 2 && segments[1].endsWith(".assembly.json")) {
+      return true;
+    }
+  }
+  if (
+    (segments[0] === "drawings" || segments[0] === "exports" || segments[0] === "history") &&
+    segments.length === 1
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function canCreateFolderAt(path: string): boolean {
+  if (path === "") {
+    return true;
+  }
+  const first = path.split("/")[0];
+  return first !== "parts" && first !== "assemblies" && first !== "geometry";
+}
+
+function entityForNode(node: ProjectFileNode, project: Project | null): TreeEntity | null {
+  if (node.kind === "part" && node.entityId) {
+    return {
+      kind: "part",
+      id: node.entityId,
+      path: node.path,
+      name: project?.parts.find((part) => part.id === node.entityId)?.name ?? node.name,
+    };
+  }
+  if (node.kind === "assembly" && node.entityId) {
+    return {
+      kind: "assembly",
+      id: node.entityId,
+      path: node.path,
+      name:
+        project?.assemblies.find((assembly) => assembly.id === node.entityId)?.name ?? node.name,
+    };
+  }
+  if (node.kind === "folder") {
+    const partNode = node.children.find(
+      (child) =>
+        child.name === "part.json" &&
+        child.kind === "part" &&
+        typeof child.entityId === "string" &&
+        child.entityId.length > 0,
+    );
+    if (partNode?.entityId) {
+      return {
+        kind: "part",
+        id: partNode.entityId,
+        path: node.path,
+        name:
+          project?.parts.find((part) => part.id === partNode.entityId)?.name ?? node.name,
+      };
+    }
+  }
+  return null;
 }
 
 /** Icon chosen from the node kind, then its directory/extension. */
@@ -124,18 +297,38 @@ export default function Explorer({
   onOpenNewProject,
   onSwitchProject,
   onCreateAsset,
+  onCreateFolder,
+  onRenameEntry,
+  onDeleteEntry,
+  onRenamePart,
+  onDeletePart,
+  onRenameAssembly,
+  onDeleteAssembly,
+  onRevealEntry,
+  onNotify,
   onDismissAssetError,
   onDismissRefreshError,
 }: ExplorerProps) {
   const files = snapshot.files ?? [];
   const folderPaths = collectFolderPaths(files);
+  const managedPartFolders = collectManagedPartFolders(files);
   const [creating, setCreating] = useState<AssetKind | null>(null);
   const [draft, setDraft] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<TreeMenuState | null>(null);
+  const [treePrompt, setTreePrompt] = useState<TreePromptState | null>(null);
+  const [promptValue, setPromptValue] = useState("");
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [promptBusy, setPromptBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<TreeDeleteTarget | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set<string>([TREE_ROOT_KEY, ...defaultExpandedPaths(files)]),
   );
   const inputRef = useRef<HTMLInputElement>(null);
+  const promptInputRef = useRef<HTMLInputElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const previousProjectIdRef = useRef(snapshot.activeProjectId);
   const lastAutoExpandedRef = useRef<string | null>(null);
 
@@ -271,6 +464,256 @@ export default function Explorer({
       inputRef.current?.focus();
     }
   }, [creating, createRequest]);
+
+  // Close the context menu on outside input, Escape, resize or scrolling.
+  useEffect(() => {
+    if (contextMenu === null) {
+      return;
+    }
+    const closeOutside = (event: PointerEvent) => {
+      if (
+        contextMenuRef.current &&
+        event.target instanceof Node &&
+        !contextMenuRef.current.contains(event.target)
+      ) {
+        setContextMenu(null);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setContextMenu(null);
+      }
+    };
+    const closeOnViewportChange = () => setContextMenu(null);
+    window.addEventListener("pointerdown", closeOutside, true);
+    window.addEventListener("keydown", closeOnEscape, true);
+    window.addEventListener("resize", closeOnViewportChange);
+    window.addEventListener("scroll", closeOnViewportChange, true);
+    return () => {
+      window.removeEventListener("pointerdown", closeOutside, true);
+      window.removeEventListener("keydown", closeOnEscape, true);
+      window.removeEventListener("resize", closeOnViewportChange);
+      window.removeEventListener("scroll", closeOnViewportChange, true);
+    };
+  }, [contextMenu]);
+
+  // Put keyboard focus on the first enabled menu item when the menu opens.
+  useEffect(() => {
+    if (contextMenu === null) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      contextMenuRef.current
+        ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
+        ?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [contextMenu]);
+
+  // Focus and select the current name in the tree action dialog.
+  useEffect(() => {
+    if (treePrompt === null) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      promptInputRef.current?.focus();
+      promptInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [treePrompt]);
+
+  // Escape closes tree action dialogs unless their request is in flight.
+  useEffect(() => {
+    if (treePrompt === null && deleteTarget === null) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (treePrompt !== null && !promptBusy) {
+        setTreePrompt(null);
+        setPromptError(null);
+      }
+      if (deleteTarget !== null && !deleteBusy) {
+        setDeleteTarget(null);
+        setDeleteError(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [treePrompt, deleteTarget, promptBusy, deleteBusy]);
+
+  const openContextMenu = (x: number, y: number, target: TreeMenuTarget) => {
+    const width = 232;
+    const height = 380;
+    setContextMenu({
+      ...target,
+      x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    } as TreeMenuState);
+  };
+
+  const openContextMenuFromElement = (element: HTMLElement, target: TreeMenuTarget) => {
+    const rect = element.getBoundingClientRect();
+    openContextMenu(rect.left + 18, rect.bottom, target);
+  };
+
+  const openNewFolderPrompt = (parentPath: string) => {
+    setContextMenu(null);
+    setDeleteTarget(null);
+    setPromptError(null);
+    setPromptValue("");
+    setTreePrompt({
+      kind: "new-folder",
+      title: "新建文件夹",
+      initial: "",
+      placeholder: "输入文件夹名称",
+      confirmLabel: "创建",
+      parentPath,
+    });
+  };
+
+  const openRenamePrompt = (node: ProjectFileNode, entity: TreeEntity | null) => {
+    setContextMenu(null);
+    setPromptError(null);
+    if (entity?.kind === "part") {
+      setPromptValue(entity.name);
+      setTreePrompt({
+        kind: "rename-part",
+        title: "重命名零件",
+        initial: entity.name,
+        placeholder: "输入零件名称",
+        confirmLabel: "保存",
+        partId: entity.id,
+      });
+    } else if (entity?.kind === "assembly") {
+      setPromptValue(entity.name);
+      setTreePrompt({
+        kind: "rename-assembly",
+        title: "重命名装配体",
+        initial: entity.name,
+        placeholder: "输入装配体名称",
+        confirmLabel: "保存",
+        assemblyId: entity.id,
+      });
+    } else {
+      setPromptValue(node.name);
+      setTreePrompt({
+        kind: "rename-entry",
+        title: "重命名",
+        initial: node.name,
+        placeholder: "输入新名称",
+        confirmLabel: "保存",
+        path: node.path,
+      });
+    }
+  };
+
+  const openDeletePrompt = (node: ProjectFileNode, entity: TreeEntity | null) => {
+    setContextMenu(null);
+    setDeleteError(null);
+    if (entity?.kind === "part") {
+      setDeleteTarget({ kind: "part", partId: entity.id, label: entity.name });
+    } else if (entity?.kind === "assembly") {
+      setDeleteTarget({ kind: "assembly", assemblyId: entity.id, label: entity.name });
+    } else {
+      setDeleteTarget({
+        kind: "entry",
+        path: node.path,
+        label: node.name,
+        isFolder: node.kind === "folder",
+      });
+    }
+  };
+
+  const submitTreePrompt = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (treePrompt === null || promptBusy) {
+      return;
+    }
+    const value = promptValue.trim();
+    if (value === "") {
+      setPromptError("请输入名称。");
+      return;
+    }
+    setPromptBusy(true);
+    setPromptError(null);
+    let error: string | null;
+    switch (treePrompt.kind) {
+      case "new-folder":
+        error = await onCreateFolder(treePrompt.parentPath, value);
+        break;
+      case "rename-entry":
+        error = await onRenameEntry(treePrompt.path, value);
+        break;
+      case "rename-part":
+        error = await onRenamePart(treePrompt.partId, value);
+        break;
+      case "rename-assembly":
+        error = await onRenameAssembly(treePrompt.assemblyId, value);
+        break;
+    }
+    setPromptBusy(false);
+    if (error === null) {
+      setTreePrompt(null);
+    } else {
+      setPromptError(error);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (deleteTarget === null || deleteBusy) {
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError(null);
+    let error: string | null;
+    if (deleteTarget.kind === "part") {
+      error = await onDeletePart(deleteTarget.partId);
+    } else if (deleteTarget.kind === "assembly") {
+      error = await onDeleteAssembly(deleteTarget.assemblyId);
+    } else {
+      error = await onDeleteEntry(deleteTarget.path);
+    }
+    setDeleteBusy(false);
+    if (error === null) {
+      setDeleteTarget(null);
+    } else {
+      setDeleteError(error);
+    }
+  };
+
+  const copyEntryPath = async (relPath: string) => {
+    setContextMenu(null);
+    if (!activeProject) {
+      return;
+    }
+    const fullPath = joinProjectFsPath(projectsRoot, activeProject.id, relPath);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(fullPath);
+      copied = true;
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = fullPath;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      area.remove();
+    }
+    onNotify(copied ? `已复制路径：${fullPath}` : "复制路径失败，请检查剪贴板权限。");
+  };
 
   const toggleFolder = (path: string) => {
     setExpanded((previous) => {
@@ -524,8 +967,24 @@ export default function Explorer({
           }
           handleNodeActivate(node);
         }}
+        onContextMenu={(event) => {
+          if (
+            (event.target as HTMLElement).closest('[role="treeitem"]') !== event.currentTarget
+          ) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          openContextMenu(event.clientX, event.clientY, { type: "node", node });
+        }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) {
+            return;
+          }
+          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            event.stopPropagation();
+            openContextMenuFromElement(event.currentTarget, { type: "node", node });
             return;
           }
           if (event.key !== "Enter" && event.key !== " ") {
@@ -580,7 +1039,340 @@ export default function Explorer({
 
   const rootOpen = expanded.has(TREE_ROOT_KEY);
 
+  const menuItem = (
+    label: string,
+    onSelect: () => void,
+    options: {
+      disabled?: boolean;
+      danger?: boolean;
+      title?: string;
+      icon?: ReactNode;
+    } = {},
+  ) => (
+    <button
+      key={label}
+      type="button"
+      role="menuitem"
+      className={`tree-menu-item${options.danger ? " is-danger" : ""}`}
+      disabled={options.disabled}
+      title={options.title}
+      onClick={() => {
+        setContextMenu(null);
+        onSelect();
+      }}
+    >
+      <span className="tree-menu-icon" aria-hidden="true">
+        {options.icon}
+      </span>
+      <span>{label}</span>
+    </button>
+  );
+
+  const renderContextMenu = () => {
+    if (contextMenu === null) {
+      return null;
+    }
+    const node = contextMenu.type === "node" ? contextMenu.node : null;
+    const entity = node ? entityForNode(node, activeProject) : null;
+    const isFolder = contextMenu.type !== "node" || node?.kind === "folder";
+    const folderActionPath = contextMenu.type === "node" ? contextMenu.node.path : "";
+    const canToggle =
+      contextMenu.type === "root" ||
+      (contextMenu.type === "node" && contextMenu.node.kind === "folder");
+    const isExpanded =
+      contextMenu.type === "root"
+        ? rootOpen
+        : contextMenu.type === "node" && expanded.has(contextMenu.node.path);
+    const toggleLabel =
+      contextMenu.type === "root"
+        ? isExpanded
+          ? "折叠根目录"
+          : "展开根目录"
+        : isExpanded
+          ? "折叠文件夹"
+          : "展开文件夹";
+    const toggleCurrent = () => {
+      if (contextMenu.type === "root") {
+        toggleFolder(TREE_ROOT_KEY);
+      } else if (contextMenu.type === "node") {
+        toggleFolder(contextMenu.node.path);
+      }
+    };
+    const protectedEntry = node
+      ? isProtectedTreePath(node.path, managedPartFolders)
+      : true;
+    const title =
+      entity?.name ??
+      (contextMenu.type === "root"
+        ? (activeProject?.name ?? "项目")
+        : contextMenu.type === "node"
+          ? contextMenu.node.name
+          : "项目");
+    const heading =
+      entity !== null
+        ? `${entity.kind === "part" ? "零件" : "装配体"} · ${title}`
+        : title;
+
+    let items: ReactNode[];
+    if (entity !== null && node !== null) {
+      const kindLabel = entity.kind === "part" ? "零件" : "装配体";
+      items = [
+        menuItem("打开", () => onOpenAsset(entity.kind, entity.id)),
+        <div key="entity-sep-1" className="tree-menu-sep" role="separator" />,
+        menuItem(`重命名${kindLabel}…`, () => openRenamePrompt(node, entity), {
+          disabled: busy,
+        }),
+        menuItem(`删除${kindLabel}…`, () => openDeletePrompt(node, entity), {
+          disabled: busy,
+          danger: true,
+          icon: <TrashIcon aria-hidden="true" />,
+        }),
+        <div key="entity-sep-2" className="tree-menu-sep" role="separator" />,
+        menuItem("打开所在文件夹", () => {
+          void onRevealEntry(node.path);
+        }, { icon: <FolderIcon aria-hidden="true" /> }),
+        menuItem("复制完整路径", () => {
+          void copyEntryPath(node.path);
+        }),
+      ];
+    } else if (isFolder) {
+      items = [];
+      if (canToggle) {
+        items.push(menuItem(toggleLabel, toggleCurrent));
+        items.push(<div key="folder-sep-toggle" className="tree-menu-sep" role="separator" />);
+      }
+      items.push(
+        menuItem("新建零件", () => openCreator("part"), {
+          disabled: !canUseProject || busy,
+          icon: <CubeIcon aria-hidden="true" />,
+        }),
+        menuItem("新建装配体", () => openCreator("assembly"), {
+          disabled: !canUseProject || busy,
+          icon: <AssemblyIcon aria-hidden="true" />,
+        }),
+        menuItem("新建文件夹…", () => openNewFolderPrompt(folderActionPath), {
+          disabled: !canUseProject || busy || !canCreateFolderAt(folderActionPath),
+          icon: <FolderPlusIcon aria-hidden="true" />,
+        }),
+      );
+      if (node !== null && !protectedEntry) {
+        items.push(
+          <div key="folder-sep-edit" className="tree-menu-sep" role="separator" />,
+          menuItem("重命名…", () => openRenamePrompt(node, null), { disabled: busy }),
+          menuItem("删除…", () => openDeletePrompt(node, null), {
+            disabled: busy,
+            danger: true,
+            icon: <TrashIcon aria-hidden="true" />,
+          }),
+        );
+      }
+      items.push(
+        <div key="folder-sep-view" className="tree-menu-sep" role="separator" />,
+        menuItem("刷新文件树", () => {
+          void onRefresh();
+        }, { disabled: busy, icon: <RefreshIcon aria-hidden="true" /> }),
+        menuItem("在文件资源管理器中打开", () => {
+          void onRevealEntry(folderActionPath);
+        }, { icon: <FolderIcon aria-hidden="true" /> }),
+        menuItem("复制完整路径", () => {
+          void copyEntryPath(folderActionPath);
+        }),
+      );
+    } else {
+      items = [];
+      if (node !== null && !protectedEntry) {
+        items.push(
+          menuItem("重命名…", () => openRenamePrompt(node, null), { disabled: busy }),
+          menuItem("删除…", () => openDeletePrompt(node, null), {
+            disabled: busy,
+            danger: true,
+            icon: <TrashIcon aria-hidden="true" />,
+          }),
+          <div key="file-sep" className="tree-menu-sep" role="separator" />,
+        );
+      }
+      items.push(
+        menuItem("打开所在文件夹", () => {
+          void onRevealEntry(folderActionPath);
+        }, { icon: <FolderIcon aria-hidden="true" /> }),
+        menuItem("复制完整路径", () => {
+          void copyEntryPath(folderActionPath);
+        }),
+      );
+    }
+
+    return (
+      <div
+        ref={contextMenuRef}
+        className="tree-context-menu"
+        role="menu"
+        aria-label="项目文件操作"
+        style={{ left: contextMenu.x, top: contextMenu.y }}
+        onContextMenu={(event) => event.preventDefault()}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="tree-context-heading" title={heading}>
+          {heading}
+        </div>
+        {items}
+      </div>
+    );
+  };
+
+  const promptDialog =
+    treePrompt === null ? null : (
+      <div
+        className="tree-dialog-layer"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !promptBusy) {
+            setTreePrompt(null);
+            setPromptError(null);
+          }
+        }}
+      >
+        <div
+          className="tree-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tree-prompt-title"
+        >
+          <h3 id="tree-prompt-title" className="tree-dialog-title">
+            {treePrompt.title}
+          </h3>
+          <form
+            className="tree-dialog-form"
+            onSubmit={(event) => {
+              void submitTreePrompt(event);
+            }}
+            noValidate
+          >
+            <input
+              ref={promptInputRef}
+              className="tree-dialog-input"
+              type="text"
+              value={promptValue}
+              placeholder={treePrompt.placeholder}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={promptBusy}
+              aria-label={treePrompt.title}
+              aria-invalid={promptError !== null ? true : undefined}
+              onChange={(event) => {
+                setPromptValue(event.target.value);
+                if (promptError !== null) {
+                  setPromptError(null);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (!promptBusy) {
+                    setTreePrompt(null);
+                    setPromptError(null);
+                  }
+                }
+              }}
+            />
+            {promptError !== null ? (
+              <p className="tree-dialog-error" role="alert">
+                <AlertIcon aria-hidden="true" />
+                <span>{promptError}</span>
+              </p>
+            ) : null}
+            <div className="tree-dialog-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={promptBusy}
+                onClick={() => {
+                  setTreePrompt(null);
+                  setPromptError(null);
+                }}
+              >
+                取消
+              </button>
+              <button type="submit" className="primary-button" disabled={promptBusy}>
+                {promptBusy ? <span className="mini-spinner" aria-hidden="true" /> : null}
+                {promptBusy ? "处理中…" : treePrompt.confirmLabel}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+
+  const deleteMessage =
+    deleteTarget === null
+      ? ""
+      : deleteTarget.kind === "part"
+        ? `确定删除零件“${deleteTarget.label}”吗？它的文件夹与几何缓存会一并删除；若仍有装配体在使用该零件，删除会被拒绝。之后可在应用中撤销。`
+        : deleteTarget.kind === "assembly"
+          ? `确定删除装配体“${deleteTarget.label}”吗？它会从项目文件中移除。之后可在应用中撤销。`
+          : deleteTarget.isFolder
+            ? `确定删除文件夹“${deleteTarget.label}”及其中的所有内容吗？之后可在应用中撤销。`
+            : `确定删除文件“${deleteTarget.label}”吗？之后可在应用中撤销。`;
+
+  const deleteDialog =
+    deleteTarget === null ? null : (
+      <div
+        className="tree-dialog-layer"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !deleteBusy) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <div
+          className="tree-dialog tree-dialog--danger"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="tree-delete-title"
+          aria-describedby="tree-delete-message"
+        >
+          <h3 id="tree-delete-title" className="tree-dialog-title">
+            确认删除
+          </h3>
+          <p id="tree-delete-message" className="tree-dialog-message">
+            {deleteMessage}
+          </p>
+          {deleteError !== null ? (
+            <p className="tree-dialog-error" role="alert">
+              <AlertIcon aria-hidden="true" />
+              <span>{deleteError}</span>
+            </p>
+          ) : null}
+          <div className="tree-dialog-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={deleteBusy}
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteError(null);
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary-button tree-dialog-danger"
+              disabled={deleteBusy}
+              onClick={() => {
+                void confirmDelete();
+              }}
+            >
+              {deleteBusy ? <span className="mini-spinner" aria-hidden="true" /> : null}
+              {deleteBusy ? "正在删除…" : "删除"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   return (
+    <>
     <aside className="explorer" aria-label="项目资源管理器">
       <div className="explorer-head">
         <span className="explorer-title">资源管理器</span>
@@ -715,7 +1507,17 @@ export default function Explorer({
         ) : null}
       </div>
 
-      <div className="explorer-tree">
+      <div
+        className="explorer-tree"
+        onContextMenu={(event) => {
+          if ((event.target as HTMLElement).closest('[role="treeitem"], .tree-create')) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          openContextMenu(event.clientX, event.clientY, { type: "blank" });
+        }}
+      >
         {creating !== null ? renderCreator(creating) : null}
         {activeProject === null ? (
           <p className="tree-empty tree-empty--block">
@@ -744,8 +1546,25 @@ export default function Explorer({
                 }
                 toggleFolder(TREE_ROOT_KEY);
               }}
+              onContextMenu={(event) => {
+                if (
+                  (event.target as HTMLElement).closest('[role="treeitem"]') !==
+                  event.currentTarget
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                openContextMenu(event.clientX, event.clientY, { type: "root" });
+              }}
               onKeyDown={(event) => {
                 if (event.target !== event.currentTarget) {
+                  return;
+                }
+                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openContextMenuFromElement(event.currentTarget, { type: "root" });
                   return;
                 }
                 if (event.key !== "Enter" && event.key !== " ") {
@@ -789,5 +1608,9 @@ export default function Explorer({
         )}
       </div>
     </aside>
+    {contextMenu !== null ? createPortal(renderContextMenu(), document.body) : null}
+    {treePrompt !== null ? createPortal(promptDialog, document.body) : null}
+    {deleteTarget !== null ? createPortal(deleteDialog, document.body) : null}
+    </>
   );
 }

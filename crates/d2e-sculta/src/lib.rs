@@ -15,11 +15,14 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use serde::Deserialize;
 
@@ -38,6 +41,12 @@ pub const DEFAULT_PREVIEW_SIZE: u32 = 768;
 const MIN_PREVIEW_SIZE: u32 = 16;
 const MAX_PREVIEW_SIZE: u32 = 4096;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Windows creation flag that starts a console-subsystem child without a
+/// visible console window. Sculta is headless, so its stdout/stderr pipes are
+/// the only output we want.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Camera framing for the optional studio preview PNG (`sculta eval --render`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +85,7 @@ pub enum ExportFormat {
     Glb,
     Stl,
     ThreeMf,
+    Step,
 }
 
 impl ExportFormat {
@@ -85,15 +95,44 @@ impl ExportFormat {
             Self::Glb => "glb",
             Self::Stl => "stl",
             Self::ThreeMf => "3mf",
+            Self::Step => "step",
         }
     }
 
-    /// Parse the user-facing format name (`stl`, `3mf`, or `glb`).
+    /// Parse the user-facing format name (`stl`, `3mf`, `glb`, `step`/`stp`).
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "glb" => Some(Self::Glb),
             "stl" => Some(Self::Stl),
             "3mf" => Some(Self::ThreeMf),
+            "step" | "stp" => Some(Self::Step),
+            _ => None,
+        }
+    }
+}
+
+/// Two-dimensional engineering-drawing formats emitted by `sculta draw`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawingFormat {
+    Svg,
+    Pdf,
+    Dxf,
+}
+
+impl DrawingFormat {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Pdf => "pdf",
+            Self::Dxf => "dxf",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "svg" => Some(Self::Svg),
+            "pdf" => Some(Self::Pdf),
+            "dxf" => Some(Self::Dxf),
             _ => None,
         }
     }
@@ -420,6 +459,7 @@ impl Sculta {
             let bytes = match format {
                 ExportFormat::Glb => verify_glb(&output_path),
                 ExportFormat::Stl | ExportFormat::ThreeMf => verify_non_empty(&output_path),
+                ExportFormat::Step => verify_step(&output_path),
             }
             .map_err(|message| ScultaError::InvalidExport {
                 message,
@@ -474,6 +514,256 @@ impl Sculta {
                 stderr: capture.stderr,
             })
         }
+    }
+
+    /// Evaluate a scene recipe that imports generated part GLBs from
+    /// `import_root` and write the requested container to `output_path`.
+    ///
+    /// Unlike [`Self::export`], this intentionally enables Sculta's restricted
+    /// filesystem mode for exactly one directory (`--allow-import-dir`). The
+    /// recipe is still passed as a file path and every import path is validated
+    /// by Sculta to stay inside `import_root`.
+    pub fn export_scene_with_import_root(
+        &self,
+        recipe: &Path,
+        format: ExportFormat,
+        output_path: &Path,
+        import_root: &Path,
+    ) -> Result<ExportReport, ScultaError> {
+        let expected_extension = format.extension();
+        let actual_extension = output_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("");
+        if !actual_extension.eq_ignore_ascii_case(expected_extension) {
+            return Err(ScultaError::InvalidOptions(format!(
+                "export output must end in .{expected_extension}, got {}",
+                output_path.display()
+            )));
+        }
+        let recipe = absolute(recipe)?;
+        if !recipe.is_file() {
+            return Err(ScultaError::RecipeNotFound(recipe));
+        }
+        let output_path = absolute(output_path)?;
+        if output_path.file_name().is_none() {
+            return Err(ScultaError::InvalidOptions(format!(
+                "export output path has no file name: {}",
+                output_path.display()
+            )));
+        }
+        let import_root = absolute(import_root)?;
+        if !import_root.is_dir() {
+            return Err(ScultaError::InvalidOptions(format!(
+                "import root is not a directory: {}",
+                import_root.display()
+            )));
+        }
+        if let Some(parent) = output_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| ScultaError::Io {
+                action: "create output directory",
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        remove_if_exists(&output_path)?;
+
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("eval").arg("--json").arg("--scene");
+        cmd.arg("--allow-import-dir").arg(&import_root);
+        cmd.arg("--out").arg(&output_path);
+        cmd.arg(&recipe);
+        let capture = run_with_timeout(cmd, &self.binary, self.timeout)?;
+        let exit_code = capture.status.code();
+        if !capture.status.success() {
+            let parsed = parse_response(&capture.stdout);
+            let message = match parsed {
+                Ok(raw) => raw.error.unwrap_or_else(|| {
+                    format!(
+                        "Sculta exited with {} without an error message",
+                        capture.status
+                    )
+                }),
+                Err(_) => {
+                    let stderr = capture.stderr.trim();
+                    let stdout = capture.stdout.trim();
+                    if !stderr.is_empty() {
+                        stderr.to_owned()
+                    } else if !stdout.is_empty() {
+                        stdout.to_owned()
+                    } else {
+                        format!("Sculta exited with {}", capture.status)
+                    }
+                }
+            };
+            return Err(ScultaError::Evaluation {
+                exit_code,
+                message,
+                stdout: capture.stdout,
+                stderr: capture.stderr,
+            });
+        }
+        let raw = match parse_response(&capture.stdout) {
+            Ok(raw) => raw,
+            Err(source) => {
+                return Err(ScultaError::InvalidResponse {
+                    message: source.to_string(),
+                    stdout: capture.stdout,
+                    stderr: capture.stderr,
+                });
+            }
+        };
+        if !raw.ok {
+            return Err(ScultaError::Evaluation {
+                exit_code,
+                message: raw.error.unwrap_or_else(|| {
+                    "Sculta reported ok=false without an error message".to_owned()
+                }),
+                stdout: capture.stdout,
+                stderr: capture.stderr,
+            });
+        }
+        let bytes = match format {
+            ExportFormat::Glb => verify_glb(&output_path),
+            ExportFormat::Stl | ExportFormat::ThreeMf => verify_non_empty(&output_path),
+            ExportFormat::Step => verify_step(&output_path),
+        }
+        .map_err(|message| ScultaError::InvalidExport {
+            message,
+            stdout: capture.stdout.clone(),
+            stderr: capture.stderr.clone(),
+        })?;
+        let raw_report = raw.into_report(
+            output_path.clone(),
+            bytes,
+            None,
+            None,
+            capture.stdout,
+            capture.stderr,
+        );
+        Ok(ExportReport {
+            format,
+            output_path,
+            output_bytes: bytes,
+            unit: raw_report.unit,
+            elapsed_ms: raw_report.elapsed_ms,
+            parts: raw_report.parts,
+            warnings: raw_report.warnings,
+            summary: raw_report.summary,
+            stdout: raw_report.stdout,
+            stderr: raw_report.stderr,
+        })
+    }
+
+    /// Export a three-view + isometric technical drawing from a saved recipe.
+    /// Uses Sculta's `draw` command with no file access.
+    pub fn draw(
+        &self,
+        recipe: &Path,
+        format: DrawingFormat,
+        output_path: &Path,
+        callouts: bool,
+    ) -> Result<u64, ScultaError> {
+        self.draw_impl(recipe, format, output_path, callouts, None)
+    }
+
+    /// Export a placed assembly drawing from a generated scene that may import
+    /// part GLBs from exactly `import_root`.
+    pub fn draw_scene_with_import_root(
+        &self,
+        recipe: &Path,
+        format: DrawingFormat,
+        output_path: &Path,
+        callouts: bool,
+        import_root: &Path,
+    ) -> Result<u64, ScultaError> {
+        self.draw_impl(recipe, format, output_path, callouts, Some(import_root))
+    }
+
+    fn draw_impl(
+        &self,
+        recipe: &Path,
+        format: DrawingFormat,
+        output_path: &Path,
+        callouts: bool,
+        import_root: Option<&Path>,
+    ) -> Result<u64, ScultaError> {
+        let actual_extension = output_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("");
+        if !actual_extension.eq_ignore_ascii_case(format.extension()) {
+            return Err(ScultaError::InvalidOptions(format!(
+                "drawing output must end in .{}, got {}",
+                format.extension(),
+                output_path.display()
+            )));
+        }
+        let recipe = absolute(recipe)?;
+        if !recipe.is_file() {
+            return Err(ScultaError::RecipeNotFound(recipe));
+        }
+        let output_path = absolute(output_path)?;
+        if output_path.file_name().is_none() {
+            return Err(ScultaError::InvalidOptions(format!(
+                "drawing output path has no file name: {}",
+                output_path.display()
+            )));
+        }
+        if let Some(parent) = output_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| ScultaError::Io {
+                action: "create drawing output directory",
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        remove_if_exists(&output_path)?;
+
+        let import_root = match import_root {
+            Some(root) => {
+                let root = absolute(root)?;
+                if !root.is_dir() {
+                    return Err(ScultaError::InvalidOptions(format!(
+                        "import root is not a directory: {}",
+                        root.display()
+                    )));
+                }
+                Some(root)
+            }
+            None => None,
+        };
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("draw").arg("--scene");
+        if let Some(root) = &import_root {
+            cmd.arg("--allow-import-dir").arg(root);
+        } else {
+            cmd.arg("--no-fs");
+        }
+        if callouts {
+            cmd.arg("--callouts");
+        }
+        cmd.arg("--out").arg(&output_path).arg(&recipe);
+        let capture = run_with_timeout(cmd, &self.binary, self.timeout)?;
+        if !capture.status.success() {
+            let message = if !capture.stderr.trim().is_empty() {
+                capture.stderr.trim().to_owned()
+            } else if !capture.stdout.trim().is_empty() {
+                capture.stdout.trim().to_owned()
+            } else {
+                format!("Sculta draw exited with {}", capture.status)
+            };
+            return Err(ScultaError::Evaluation {
+                exit_code: capture.status.code(),
+                message,
+                stdout: capture.stdout,
+                stderr: capture.stderr,
+            });
+        }
+        verify_drawing(&output_path, format).map_err(|message| ScultaError::InvalidExport {
+            message,
+            stdout: capture.stdout,
+            stderr: capture.stderr,
+        })
     }
 }
 
@@ -839,6 +1129,8 @@ fn run_with_timeout(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|source| {
         if source.kind() == io::ErrorKind::NotFound {
             ScultaError::BinaryNotFound {
@@ -981,6 +1273,72 @@ fn verify_non_empty(path: &Path) -> Result<u64, String> {
         .len();
     if size == 0 {
         return Err(format!("Sculta wrote an empty file {}", path.display()));
+    }
+    Ok(size)
+}
+
+fn verify_step(path: &Path) -> Result<u64, String> {
+    let size = fs::metadata(path)
+        .map_err(|e| format!("Sculta did not write {}: {e}", path.display()))?
+        .len();
+    let prefix = read_prefix(path, 32)?;
+    if !prefix.starts_with(b"ISO-10303-21;") {
+        return Err(format!(
+            "STEP {} is not an ISO-10303-21 exchange file",
+            path.display()
+        ));
+    }
+    if size < 32 {
+        return Err(format!(
+            "STEP {} is too short ({size} bytes)",
+            path.display()
+        ));
+    }
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Cannot open STEP {}: {e}", path.display()))?;
+    let mut tail = vec![0u8; 64];
+    let start = size.saturating_sub(64);
+    file.seek(std::io::SeekFrom::Start(start))
+        .map_err(|e| format!("Cannot seek STEP {}: {e}", path.display()))?;
+    let read = file
+        .read(&mut tail)
+        .map_err(|e| format!("Cannot read STEP {}: {e}", path.display()))?;
+    tail.truncate(read);
+    let text = String::from_utf8_lossy(&tail);
+    if !text.contains("END-ISO-10303-21;") {
+        return Err(format!(
+            "STEP {} does not end with an END-ISO-10303-21 marker",
+            path.display()
+        ));
+    }
+    Ok(size)
+}
+
+fn verify_drawing(path: &Path, format: DrawingFormat) -> Result<u64, String> {
+    let size = fs::metadata(path)
+        .map_err(|e| format!("Sculta did not write drawing {}: {e}", path.display()))?
+        .len();
+    if size == 0 {
+        return Err(format!("Sculta wrote an empty drawing {}", path.display()));
+    }
+    let prefix = read_prefix(path, 512)?;
+    let valid = match format {
+        DrawingFormat::Svg => {
+            let text = String::from_utf8_lossy(&prefix);
+            text.to_ascii_lowercase().contains("<svg")
+        }
+        DrawingFormat::Pdf => prefix.starts_with(b"%PDF-"),
+        DrawingFormat::Dxf => {
+            let text = String::from_utf8_lossy(&prefix);
+            text.contains("SECTION")
+        }
+    };
+    if !valid {
+        return Err(format!(
+            "Sculta wrote an invalid {} drawing {}",
+            format.extension().to_ascii_uppercase(),
+            path.display()
+        ));
     }
     Ok(size)
 }

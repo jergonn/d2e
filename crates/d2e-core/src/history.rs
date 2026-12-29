@@ -104,17 +104,17 @@ impl History {
     /// Take the next undo checkpoint (the caller applies it, then pushes it
     /// onto the redo stack once the restore succeeded).
     pub fn pop_undo(&mut self) -> Result<Checkpoint, CoreError> {
-        self.undo.pop().ok_or_else(|| {
-            CoreError::UndoStackEmpty("没有可撤销的操作。".to_owned())
-        })
+        self.undo
+            .pop()
+            .ok_or_else(|| CoreError::UndoStackEmpty("没有可撤销的操作。".to_owned()))
     }
 
     /// Take the next redo checkpoint (the caller applies it, then pushes it
     /// onto the undo stack once the restore succeeded).
     pub fn pop_redo(&mut self) -> Result<Checkpoint, CoreError> {
-        self.redo.pop().ok_or_else(|| {
-            CoreError::RedoStackEmpty("没有可重做的操作。".to_owned())
-        })
+        self.redo
+            .pop()
+            .ok_or_else(|| CoreError::RedoStackEmpty("没有可重做的操作。".to_owned()))
     }
 
     /// Inspect the next checkpoint without consuming it.
@@ -245,10 +245,7 @@ impl HistoryStore {
     /// `<data_dir>/history/<root-key>/state.json`.
     pub(crate) fn persist(&self, history: &History) -> Result<(), CoreError> {
         fs::create_dir_all(&self.history_dir).map_err(|error| {
-            history_error(
-                &self.history_dir,
-                format!("无法创建撤销历史目录：{error}"),
-            )
+            history_error(&self.history_dir, format!("无法创建撤销历史目录：{error}"))
         })?;
         let serialized = SerializedState {
             format_version: HISTORY_FORMAT_VERSION,
@@ -322,10 +319,11 @@ impl HistoryStore {
                 continue;
             }
             let path = self.resolve_path(dir);
-            if path.is_dir() && fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()) {
-                fs::remove_dir(&path).map_err(|error| {
-                    history_error(&path, format!("无法删除历史目录：{error}"))
-                })?;
+            if path.is_dir()
+                && fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none())
+            {
+                fs::remove_dir(&path)
+                    .map_err(|error| history_error(&path, format!("无法删除历史目录：{error}")))?;
             }
         }
         // Write files that differ from or are absent in the target state.
@@ -357,14 +355,14 @@ impl HistoryStore {
                 .projects_root
                 .join(rest.replace('/', std::path::MAIN_SEPARATOR_STR));
         }
-        self.data_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+        self.data_dir
+            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
     }
 
     /// Number of checkpoint files currently on disk (for tests/diagnostics).
     pub fn checkpoint_count(&self) -> usize {
         self.load().undo.len()
     }
-
 }
 
 /// Stable directory name for one projects root. The hash makes different
@@ -429,12 +427,13 @@ fn scan_dir_recursive(
         path: dir.to_path_buf(),
         detail: error.to_string(),
     })?;
-    let mut entries = entries
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(|error| CoreError::WorkspaceRead {
-            path: dir.to_path_buf(),
-            detail: error.to_string(),
-        })?;
+    let mut entries =
+        entries
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|error| CoreError::WorkspaceRead {
+                path: dir.to_path_buf(),
+                detail: error.to_string(),
+            })?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -566,7 +565,9 @@ mod codec_tests {
     #[test]
     fn bytes_survive_checkpoint_roundtrip() {
         let mut delta = FileDelta::default();
-        delta.files.insert("a".to_owned(), Some(vec![0, 1, 255, 128]));
+        delta
+            .files
+            .insert("a".to_owned(), Some(vec![0, 1, 255, 128]));
         let mut before = delta.clone();
         before.files.insert("b".to_owned(), Some(vec![9]));
         let checkpoint = Checkpoint {

@@ -114,7 +114,11 @@ export type RightTool = "properties" | "assembly" | "model" | "plugins";
 export interface ScultaHandlers {
   loadScript: (partId: string) => Promise<string>;
   generate: (partId: string, script: string) => Promise<AppSnapshot>;
-  exportGeometry: (partId: string, format: ExportFormat) => Promise<ExportResult>;
+  exportGeometry: (
+    partId: string,
+    format: ExportFormat,
+    destination?: string | null,
+  ) => Promise<ExportResult>;
 }
 
 /**

@@ -2,6 +2,11 @@ import type { ReactNode } from "react";
 import type { ConstraintPickState, PickedAnchor } from "../lib/anchorPick";
 import { CONSTRAINT_KIND_LABELS, CONSTRAINT_KINDS } from "../lib/assembly";
 import type { AppSettings } from "../lib/settings";
+import { shortcutLabel } from "../lib/shortcuts";
+import type {
+  ViewCommand,
+  ViewportControllerRef,
+} from "../lib/viewControl";
 import type {
   ConstraintKind,
   Part,
@@ -21,12 +26,17 @@ import DetailDock from "./DetailDock";
 import EditorArea from "./EditorArea";
 import {
   AxesIcon,
+  BottomViewIcon,
   CoaxialIcon,
   FaceCoincidentIcon,
+  FitViewIcon,
+  FocusSelectedIcon,
   GridIcon,
+  IsoViewIcon,
   PanelRightIcon,
   PointCoincidentIcon,
   RotateIcon,
+  TopViewIcon,
 } from "./icons";
 
 interface VerificationPaneProps {
@@ -39,7 +49,9 @@ interface VerificationPaneProps {
   activeTabId: string | null;
   activeItem: SelectedItemInfo | null;
   selectedInstanceId: string | null;
+  hiddenInstanceIds: readonly string[];
   assemblyBusy: boolean;
+  viewportControllerRef: ViewportControllerRef;
   constraintPick: ConstraintPickState | null;
   constraintFeedback: string | null;
   settings: AppSettings;
@@ -55,6 +67,7 @@ interface VerificationPaneProps {
   onCancelConstraintPick: () => void;
   onStartConstraintPick: (kind: ConstraintKind) => void;
   onSelectInstance: (instanceId: string | null) => void;
+  onHiddenInstanceIdsChange: (hiddenIds: string[]) => void;
   onCommitTransform: CommitInstanceTransform;
   runAssemblyMutation: RunAssemblyMutation;
 }
@@ -81,7 +94,9 @@ export default function VerificationPane({
   activeTabId,
   activeItem,
   selectedInstanceId,
+  hiddenInstanceIds,
   assemblyBusy,
+  viewportControllerRef,
   constraintPick,
   constraintFeedback,
   settings,
@@ -97,12 +112,21 @@ export default function VerificationPane({
   onCancelConstraintPick,
   onStartConstraintPick,
   onSelectInstance,
+  onHiddenInstanceIdsChange,
   onCommitTransform,
   runAssemblyMutation,
 }: VerificationPaneProps) {
   const activeAssembly =
     activeItem?.kind === "assembly" ? activeItem.assembly : null;
   const constraintsEnabled = activeAssembly !== null && !assemblyBusy;
+  const canView = activeItem !== null;
+  const canFocusSelected =
+    activeItem?.kind === "assembly" && selectedInstanceId !== null;
+  const runViewCommand = (command: ViewCommand) => {
+    viewportControllerRef.current?.execute(command);
+  };
+  const shortcut = (actionId: Parameters<typeof shortcutLabel>[1]) =>
+    shortcutLabel(settings.shortcutOverrides, actionId);
 
   return (
     <div className="verify-pane" aria-label="模型工作台">
@@ -190,6 +214,87 @@ export default function VerificationPane({
             </div>
           </div>
 
+          <div className="ribbon-group">
+            <span className="ribbon-label">居中 / 视角</span>
+            <div
+              className="ribbon-tools"
+              role="group"
+              aria-label="模型居中与标准视角"
+            >
+              <button
+                type="button"
+                className={`ribbon-tool${canView ? "" : " is-disabled"}`}
+                aria-disabled={!canView}
+                aria-label="居中并适配窗口"
+                data-tooltip={`适配窗口 · 居中全部 (${shortcut("viewFit")})`}
+                onClick={() => {
+                  if (canView) {
+                    runViewCommand({ type: "fitAll" });
+                  }
+                }}
+              >
+                <FitViewIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ribbon-tool${canFocusSelected ? "" : " is-disabled"}`}
+                aria-disabled={!canFocusSelected}
+                aria-label="居中到选中零件"
+                data-tooltip={`居中选中 (${shortcut("viewFocusSelected")})`}
+                onClick={() => {
+                  if (canFocusSelected) {
+                    runViewCommand({ type: "focusSelected" });
+                  }
+                }}
+              >
+                <FocusSelectedIcon aria-hidden="true" />
+              </button>
+              <span className="ribbon-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className={`ribbon-tool${canView ? "" : " is-disabled"}`}
+                aria-disabled={!canView}
+                aria-label="等轴测视图"
+                data-tooltip={`等轴测 · 重置视角 (${shortcut("viewIsometric")})`}
+                onClick={() => {
+                  if (canView) {
+                    runViewCommand({ type: "preset", preset: "isometric" });
+                  }
+                }}
+              >
+                <IsoViewIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ribbon-tool${canView ? "" : " is-disabled"}`}
+                aria-disabled={!canView}
+                aria-label="俯视图"
+                data-tooltip="俯视图 · 从上方观察"
+                onClick={() => {
+                  if (canView) {
+                    runViewCommand({ type: "preset", preset: "top" });
+                  }
+                }}
+              >
+                <TopViewIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ribbon-tool${canView ? "" : " is-disabled"}`}
+                aria-disabled={!canView}
+                aria-label="仰视图 · 从下往上看"
+                data-tooltip="仰视图 · 从下往上看"
+                onClick={() => {
+                  if (canView) {
+                    runViewCommand({ type: "preset", preset: "bottom" });
+                  }
+                }}
+              >
+                <BottomViewIcon aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
           {constraintFeedback !== null ? (
             <span className="ribbon-feedback" role="alert" title={constraintFeedback}>
               {constraintFeedback}
@@ -205,7 +310,9 @@ export default function VerificationPane({
             parts={parts}
             geometries={geometries}
             selectedInstanceId={selectedInstanceId}
+            hiddenInstanceIds={hiddenInstanceIds}
             assemblyBusy={assemblyBusy}
+            viewportControllerRef={viewportControllerRef}
             constraintPick={constraintPick}
             settings={settings}
             tone={tone}
@@ -214,6 +321,7 @@ export default function VerificationPane({
             onPickAnchor={onPickAnchor}
             onCancelConstraintPick={onCancelConstraintPick}
             onSelectInstance={onSelectInstance}
+            onHiddenInstanceIdsChange={onHiddenInstanceIdsChange}
             onCommitTransform={onCommitTransform}
           />
         </div>
@@ -231,8 +339,12 @@ export default function VerificationPane({
             projectId={projectId}
             sculta={sculta}
             selectedInstanceId={selectedInstanceId}
+            hiddenInstanceIds={hiddenInstanceIds}
             assemblyBusy={assemblyBusy}
             onSelectInstance={onSelectInstance}
+            onHiddenInstanceIdsChange={onHiddenInstanceIdsChange}
+            viewportControllerRef={viewportControllerRef}
+            shortcutOverrides={settings.shortcutOverrides}
             runAssemblyMutation={runAssemblyMutation}
             onCollapse={onToggleDetails}
           />

@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import { anchorKindLabel } from "../lib/assembly";
+import type { ShortcutOverrides } from "../lib/shortcuts";
 import type {
   ContributionKind,
   Part,
@@ -12,6 +13,7 @@ import type {
   ScultaHandlers,
   SelectedItemInfo,
 } from "../lib/workbench";
+import type { ViewportControllerRef } from "../lib/viewControl";
 import AssemblyPanel from "./AssemblyPanel";
 import ModelingPanel from "./ModelingPanel";
 import {
@@ -112,8 +114,12 @@ interface DetailDockProps {
   projectId: string | null;
   sculta: ScultaHandlers;
   selectedInstanceId: string | null;
+  hiddenInstanceIds: readonly string[];
   assemblyBusy: boolean;
   onSelectInstance: (instanceId: string | null) => void;
+  onHiddenInstanceIdsChange: (hiddenIds: string[]) => void;
+  viewportControllerRef: ViewportControllerRef;
+  shortcutOverrides: ShortcutOverrides | undefined;
   runAssemblyMutation: RunAssemblyMutation;
   onCollapse: () => void;
 }
@@ -133,8 +139,12 @@ export default function DetailDock({
   projectId,
   sculta,
   selectedInstanceId,
+  hiddenInstanceIds,
   assemblyBusy,
   onSelectInstance,
+  onHiddenInstanceIdsChange,
+  viewportControllerRef,
+  shortcutOverrides,
   runAssemblyMutation,
   onCollapse,
 }: DetailDockProps) {
@@ -397,8 +407,12 @@ export default function DetailDock({
             assembly={selectedAssembly}
             parts={parts}
             selectedInstanceId={selectedInstanceId}
+            hiddenInstanceIds={hiddenInstanceIds}
             busy={assemblyBusy}
             onSelectInstance={onSelectInstance}
+            onHiddenInstanceIdsChange={onHiddenInstanceIdsChange}
+            viewportControllerRef={viewportControllerRef}
+            shortcutOverrides={shortcutOverrides}
             runAssemblyMutation={runAssemblyMutation}
           />
         ) : null}

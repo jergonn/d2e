@@ -16,14 +16,25 @@ import {
   parseFiniteNumber,
   quaternionToEulerDegrees,
 } from "../lib/assembly";
+import type { ShortcutOverrides } from "../lib/shortcuts";
 import type {
   Assembly,
   AssemblyInstance,
   Part,
   Transform,
 } from "../lib/types";
+import type { ViewportControllerRef } from "../lib/viewControl";
 import type { RunAssemblyMutation } from "../lib/workbench";
-import { AlertIcon, AssemblyIcon, CloseIcon, CubeIcon, InfoIcon } from "./icons";
+import {
+  AlertIcon,
+  AssemblyIcon,
+  CloseIcon,
+  CubeIcon,
+  EyeIcon,
+  EyeOffIcon,
+  InfoIcon,
+} from "./icons";
+import SceneContextMenu from "./SceneContextMenu";
 
 /**
  * Manual assembly tool window. Every button / form submit calls one of the
@@ -35,8 +46,12 @@ export interface AssemblyPanelProps {
   assembly: Assembly | null;
   parts: Part[];
   selectedInstanceId: string | null;
+  hiddenInstanceIds: readonly string[];
   busy: boolean;
   onSelectInstance: (instanceId: string | null) => void;
+  onHiddenInstanceIdsChange: (hiddenIds: string[]) => void;
+  viewportControllerRef: ViewportControllerRef;
+  shortcutOverrides: ShortcutOverrides | undefined;
   runAssemblyMutation: RunAssemblyMutation;
 }
 
@@ -63,13 +78,22 @@ export default function AssemblyPanel({
   assembly,
   parts,
   selectedInstanceId,
+  hiddenInstanceIds,
   busy,
   onSelectInstance,
+  onHiddenInstanceIdsChange,
+  viewportControllerRef,
+  shortcutOverrides,
   runAssemblyMutation,
 }: AssemblyPanelProps) {
   const [partChoice, setPartChoice] = useState("");
   const [instanceError, setInstanceError] = useState<string | null>(null);
   const [constraintListError, setConstraintListError] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    instanceId: string;
+  } | null>(null);
 
   if (assembly === null) {
     return (
@@ -97,6 +121,50 @@ export default function AssemblyPanel({
     : (parts[0]?.id ?? "");
   const selectedInstance =
     instances.find((instance) => instance.id === selectedInstanceId) ?? null;
+  const hiddenSet = new Set(hiddenInstanceIds);
+  const hiddenInstanceCount = instances.filter((instance) =>
+    hiddenSet.has(instance.id),
+  ).length;
+  const visibleInstanceCount = instances.length - hiddenInstanceCount;
+  const contextMenuInstance =
+    contextMenu === null
+      ? null
+      : (instances.find((instance) => instance.id === contextMenu.instanceId) ?? null);
+
+  const setInstanceHidden = (instanceId: string, hidden: boolean) => {
+    if (hidden) {
+      if (!hiddenSet.has(instanceId)) {
+        onHiddenInstanceIdsChange([...hiddenInstanceIds, instanceId]);
+      }
+      return;
+    }
+    onHiddenInstanceIdsChange(
+      hiddenInstanceIds.filter((entry) => entry !== instanceId),
+    );
+  };
+
+  const showAllInstances = () => {
+    onHiddenInstanceIdsChange([]);
+  };
+
+  const isolateInstance = (instanceId: string) => {
+    onHiddenInstanceIdsChange(
+      instances
+        .filter((instance) => instance.id !== instanceId)
+        .map((instance) => instance.id),
+    );
+    viewportControllerRef.current?.execute({
+      type: "focusInstance",
+      instanceId,
+    });
+  };
+
+  const focusInstance = (instanceId: string) => {
+    viewportControllerRef.current?.execute({
+      type: "focusInstance",
+      instanceId,
+    });
+  };
 
   const handleAddInstance = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -210,6 +278,16 @@ export default function AssemblyPanel({
         <h3 className="prop-section-title">
           实例
           <span className="prop-count">{instances.length}</span>
+          {hiddenInstanceCount > 0 ? (
+            <button
+              type="button"
+              className="link-button prop-section-action"
+              title="显示全部隐藏实例"
+              onClick={showAllInstances}
+            >
+              显示全部（{hiddenInstanceCount}）
+            </button>
+          ) : null}
         </h3>
         {instances.length === 0 ? (
           <p className="panel-empty-inline">从上方添加零件开始装配</p>
@@ -219,18 +297,41 @@ export default function AssemblyPanel({
               const part = partMap.get(instance.partId);
               const constraintCount = instanceConstraintCount(assembly, instance.id);
               const selected = instance.id === selectedInstanceId;
+              const isHidden = hiddenSet.has(instance.id);
               const instanceName = displayInstanceName(instance);
               return (
                 <li
                   key={instance.id}
-                  className={`asm-instance-row${selected ? " is-selected" : ""}`}
+                  className={`asm-instance-row${selected ? " is-selected" : ""}${
+                    isHidden ? " is-hidden" : ""
+                  }`}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    if (!isHidden) {
+                      onSelectInstance(instance.id);
+                    }
+                    setContextMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      instanceId: instance.id,
+                    });
+                  }}
                 >
                   <button
                     type="button"
                     className="asm-instance-select"
                     aria-pressed={selected}
-                    title={`选择实例 ${instanceName}`}
-                    onClick={() => onSelectInstance(selected ? null : instance.id)}
+                    disabled={isHidden}
+                    title={
+                      isHidden
+                        ? "实例已隐藏，请先点击眼睛按钮或右键菜单显示"
+                        : `选择实例 ${instanceName}`
+                    }
+                    onClick={() => {
+                      if (!isHidden) {
+                        onSelectInstance(selected ? null : instance.id);
+                      }
+                    }}
                   >
                     <CubeIcon aria-hidden="true" />
                     <span className="asm-instance-text">
@@ -246,10 +347,26 @@ export default function AssemblyPanel({
                             : part.name
                           : "零件引用未解析"}
                         {constraintCount > 0 ? ` · ${constraintCount} 个约束` : ""}
+                        {isHidden ? " · 已隐藏" : ""}
                       </span>
                     </span>
                   </button>
                   <div className="asm-instance-actions">
+                    <button
+                      type="button"
+                      className={`icon-button asm-visibility-toggle${
+                        isHidden ? " is-off" : ""
+                      }`}
+                      aria-label={`${isHidden ? "显示" : "隐藏"}实例 ${instanceName}`}
+                      title={isHidden ? "显示实例" : "隐藏实例"}
+                      onClick={() => setInstanceHidden(instance.id, !isHidden)}
+                    >
+                      {isHidden ? (
+                        <EyeOffIcon aria-hidden="true" />
+                      ) : (
+                        <EyeIcon aria-hidden="true" />
+                      )}
+                    </button>
                     <button
                       type="button"
                       className="asm-chip"
@@ -279,6 +396,11 @@ export default function AssemblyPanel({
             })}
           </ul>
         )}
+        {instances.length > 0 ? (
+          <p className="asm-hint">
+            点击眼睛按钮或右键实例，可隐藏、单独显示、居中或切换观察视角。
+          </p>
+        ) : null}
         <ErrorLine message={instanceError} />
       </section>
 
@@ -377,6 +499,30 @@ export default function AssemblyPanel({
         )}
         <ErrorLine message={constraintListError} />
       </section>
+
+      {contextMenu !== null && contextMenuInstance !== null ? (
+        <SceneContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          title={displayInstanceName(contextMenuInstance)}
+          instance={{
+            name: displayInstanceName(contextMenuInstance),
+            hidden: hiddenSet.has(contextMenuInstance.id),
+          }}
+          visibleInstanceCount={visibleInstanceCount}
+          hiddenCount={hiddenInstanceCount}
+          shortcutOverrides={shortcutOverrides}
+          onClose={() => setContextMenu(null)}
+          onHideInstance={() => setInstanceHidden(contextMenuInstance.id, true)}
+          onShowInstance={() => setInstanceHidden(contextMenuInstance.id, false)}
+          onIsolateInstance={() => isolateInstance(contextMenuInstance.id)}
+          onFocusInstance={() => focusInstance(contextMenuInstance.id)}
+          onShowAllHidden={showAllInstances}
+          onViewCommand={(command) => {
+            viewportControllerRef.current?.execute(command);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

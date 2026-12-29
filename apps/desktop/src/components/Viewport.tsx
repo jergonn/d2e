@@ -15,6 +15,7 @@ import {
 import { CONSTRAINED_INSTANCE_NOTE, isInstanceDriven } from "../lib/assembly";
 import { describeBackendError, readPartGlb } from "../lib/backend";
 import type { AppSettings } from "../lib/settings";
+import { shortcutLabel } from "../lib/shortcuts";
 import type {
   Assembly,
   AssemblyInstance,
@@ -23,8 +24,15 @@ import type {
   PartGeometryView,
   Transform,
 } from "../lib/types";
+import type {
+  ViewCommand,
+  ViewPreset,
+  ViewportController,
+  ViewportControllerRef,
+} from "../lib/viewControl";
 import type { AssetKind } from "../lib/workbench";
-import { AlertIcon } from "./icons";
+import { AlertIcon, EyeOffIcon } from "./icons";
+import SceneContextMenu from "./SceneContextMenu";
 
 /**
  * Three.js viewport for part previews and manual assemblies.
@@ -42,6 +50,12 @@ import { AlertIcon } from "./icons";
 type ShapeKind = "plate" | "tray" | "box" | "cylinder";
 type Tone = "dark" | "light";
 type GizmoMode = "translate" | "rotate";
+
+interface SceneMenuState {
+  x: number;
+  y: number;
+  instanceId: string | null;
+}
 
 const SHAPE_ORDER: readonly ShapeKind[] = ["plate", "tray", "box", "cylinder"];
 const SHAPE_LABELS: Record<ShapeKind, string> = {
@@ -85,6 +99,8 @@ const PART_GRID_DIVISIONS = 24;
 const ASSEMBLY_GRID_SIZE = 400;
 const ASSEMBLY_GRID_DIVISIONS = 40;
 const ASSEMBLY_AXES_SIZE = 30;
+const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.58, 0.5, 0.86).normalize();
+const EMPTY_HIDDEN_SET: ReadonlySet<string> = new Set<string>();
 
 interface TonePalette {
   background: string;
@@ -145,13 +161,17 @@ interface ViewportProps {
   /** Successful Sculta geometries of the active project. */
   geometries: PartGeometryView[];
   selectedInstanceId: string | null;
+  /** View-only hidden instance ids for this assembly tab. */
+  hiddenInstanceIds: readonly string[];
   busy: boolean;
+  viewportControllerRef: ViewportControllerRef;
   /** When non-null, the viewport shows anchor markers and picks constraint anchors. */
   constraintPick: ConstraintPickState | null;
   /** Emitted for each picked anchor (first = A, second = B). */
   onPickAnchor: (pick: PickedAnchor) => void;
   onCancelConstraintPick: () => void;
   onSelectInstance: (instanceId: string | null) => void;
+  onHiddenInstanceIdsChange: (hiddenIds: string[]) => void;
   onCommitTransform: (
     assemblyId: string,
     instanceId: string,
@@ -651,6 +671,7 @@ interface SceneApi {
   hemisphere: THREE.HemisphereLight;
   keyLight: THREE.DirectionalLight;
   rimLight: THREE.DirectionalLight;
+  fillLight: THREE.DirectionalLight;
   /** Part tab only: placeholder preview group (hidden while real geometry shows). */
   placeholderGroup: THREE.Group | null;
   placeholderPreview: PreviewModel | null;
@@ -826,9 +847,10 @@ function disposeInstanceHandle(api: SceneApi, instanceId: string): void {
 function updateSelectionVisuals(
   api: SceneApi,
   selectedInstanceId: string | null,
+  hiddenIds: ReadonlySet<string>,
 ): void {
   for (const [instanceId, handle] of api.instances) {
-    const selected = instanceId === selectedInstanceId;
+    const selected = instanceId === selectedInstanceId && !hiddenIds.has(instanceId);
     for (const mesh of handle.meshes) {
       const material = mesh.material;
       const materials = Array.isArray(material) ? material : [material];
@@ -856,7 +878,12 @@ function updateSelectionVisuals(
   const selectedHandle = selectedInstanceId
     ? api.instances.get(selectedInstanceId)
     : undefined;
-  if (selectedHandle && selectedHandle.meshes.length > 0) {
+  if (
+    selectedInstanceId !== null &&
+    !hiddenIds.has(selectedInstanceId) &&
+    selectedHandle &&
+    selectedHandle.meshes.length > 0
+  ) {
     const box = new THREE.BoxHelper(selectedHandle.group, HIGHLIGHT_COLOR);
     const material = box.material as THREE.LineBasicMaterial;
     material.transparent = true;
@@ -868,11 +895,70 @@ function updateSelectionVisuals(
   }
 }
 
-/** Frame the whole assembly from its placeholder bounds (refit on membership change). */
-function frameAssemblyView(api: SceneApi): void {
-  const { camera, orbit, root } = api;
-  root.updateMatrixWorld(true);
-  const bounds = new THREE.Box3().setFromObject(root);
+function currentViewDirection(api: SceneApi): THREE.Vector3 {
+  const offset = api.camera.position.clone().sub(api.orbit.target);
+  if (offset.lengthSq() > 1e-10) {
+    return offset.normalize();
+  }
+  return DEFAULT_VIEW_DIRECTION.clone();
+}
+
+function visibleAssemblyBounds(
+  api: SceneApi,
+  onlyInstanceId: string | null,
+): THREE.Box3 {
+  api.root.updateMatrixWorld(true);
+  const bounds = new THREE.Box3();
+  if (onlyInstanceId !== null) {
+    const handle = api.instances.get(onlyInstanceId);
+    if (handle && handle.group.visible && handle.meshes.length > 0) {
+      bounds.expandByObject(handle.group);
+    }
+    return bounds;
+  }
+  for (const handle of api.instances.values()) {
+    if (handle.group.visible && handle.meshes.length > 0) {
+      bounds.expandByObject(handle.group);
+    }
+  }
+  return bounds;
+}
+
+function viewDirectionFor(isAssembly: boolean, preset: ViewPreset): THREE.Vector3 {
+  const directions: Record<ViewPreset, [number, number, number]> = isAssembly
+    ? {
+        isometric: [0.58, 0.5, 0.86],
+        front: [0, -1, 0.04],
+        back: [0, 1, 0.04],
+        left: [-1, 0, 0.04],
+        right: [1, 0, 0.04],
+        top: [0, -0.06, 1],
+        bottom: [0, -0.06, -1],
+      }
+    : {
+        isometric: [0.58, 0.5, 0.86],
+        front: [0, 0.06, 1],
+        back: [0, 0.06, -1],
+        left: [-1, 0.06, 0],
+        right: [1, 0.06, 0],
+        top: [0, 1, -0.06],
+        bottom: [0, -1, -0.06],
+      };
+  const [x, y, z] = directions[preset];
+  return new THREE.Vector3(x, y, z).normalize();
+}
+
+/**
+ * Frame the visible assembly (or one instance) from a direction. Without an
+ * explicit direction the current viewing angle is preserved so adding a part
+ * or loading geometry does not snap a user who is inspecting the underside.
+ */
+function frameAssemblyView(
+  api: SceneApi,
+  options: { direction?: THREE.Vector3; onlyInstanceId?: string | null } = {},
+): void {
+  const { camera, orbit } = api;
+  const bounds = visibleAssemblyBounds(api, options.onlyInstanceId ?? null);
   const target = new THREE.Vector3();
   let radius: number;
   if (bounds.isEmpty()) {
@@ -895,7 +981,10 @@ function frameAssemblyView(api: SceneApi): void {
   camera.near = Math.max(0.05, distance / 200);
   camera.far = Math.max(400, distance * 40);
   camera.updateProjectionMatrix();
-  const viewDirection = new THREE.Vector3(0.58, 0.5, 0.86).normalize();
+  const viewDirection =
+    options.direction && options.direction.lengthSq() > 1e-10
+      ? options.direction.clone().normalize()
+      : currentViewDirection(api);
   orbit.target.copy(target);
   camera.position.copy(target).addScaledVector(viewDirection, distance);
   orbit.minDistance = Math.max(1.2, distance * 0.14);
@@ -928,7 +1017,11 @@ function setPartAxesScale(api: SceneApi, factor: number): void {
 }
 
 /** Existing camera framing for the deterministic placeholder archetype. */
-function framePartPlaceholder(api: SceneApi, preview: PreviewModel): void {
+function framePartPlaceholder(
+  api: SceneApi,
+  preview: PreviewModel,
+  requestedDirection?: THREE.Vector3,
+): void {
   const { camera, orbit } = api;
   orbit.target.set(0, preview.maxHeight * 0.36, 0);
   const verticalFov = THREE.MathUtils.degToRad(camera.fov);
@@ -945,7 +1038,10 @@ function framePartPlaceholder(api: SceneApi, preview: PreviewModel): void {
     4.8,
     52,
   );
-  const viewDirection = new THREE.Vector3(0.58, 0.5, 0.86).normalize();
+  const viewDirection =
+    requestedDirection && requestedDirection.lengthSq() > 1e-10
+      ? requestedDirection.clone().normalize()
+      : DEFAULT_VIEW_DIRECTION.clone();
   camera.position.copy(orbit.target).addScaledVector(viewDirection, distance);
   camera.near = 0.1;
   camera.far = 600;
@@ -956,7 +1052,11 @@ function framePartPlaceholder(api: SceneApi, preview: PreviewModel): void {
 }
 
 /** Fit the part camera to the actual bounds of the loaded real model. */
-function framePartReal(api: SceneApi, object: THREE.Object3D): void {
+function framePartReal(
+  api: SceneApi,
+  object: THREE.Object3D,
+  requestedDirection?: THREE.Vector3,
+): void {
   const { camera, orbit } = api;
   object.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(object);
@@ -978,12 +1078,64 @@ function framePartReal(api: SceneApi, object: THREE.Object3D): void {
   camera.near = Math.max(0.05, distance / 400);
   camera.far = Math.max(600, distance * 40);
   camera.updateProjectionMatrix();
-  const viewDirection = new THREE.Vector3(0.58, 0.5, 0.86).normalize();
+  const viewDirection =
+    requestedDirection && requestedDirection.lengthSq() > 1e-10
+      ? requestedDirection.clone().normalize()
+      : DEFAULT_VIEW_DIRECTION.clone();
   orbit.target.copy(target);
   camera.position.copy(target).addScaledVector(viewDirection, distance);
   orbit.minDistance = Math.max(radius * 0.6, distance * 0.08);
   orbit.maxDistance = Math.max(24, distance * 6);
   orbit.update();
+}
+
+/** Reframe a part tab around its real model or placeholder preview. */
+function framePartView(api: SceneApi, requestedDirection?: THREE.Vector3): void {
+  const direction = requestedDirection ?? currentViewDirection(api);
+  if (api.partReal) {
+    framePartReal(api, api.partReal.object, direction);
+  } else if (api.placeholderGroup && api.placeholderGroup.visible && api.placeholderPreview) {
+    framePartPlaceholder(api, api.placeholderPreview, direction);
+  }
+}
+
+function executeViewCommand(
+  api: SceneApi,
+  command: ViewCommand,
+  selectedInstanceId: string | null,
+  hiddenIds: ReadonlySet<string>,
+): void {
+  if (command.type === "preset") {
+    const direction = viewDirectionFor(api.isAssembly, command.preset);
+    if (api.isAssembly) {
+      frameAssemblyView(api, { direction });
+    } else {
+      framePartView(api, direction);
+    }
+    return;
+  }
+  if (!api.isAssembly) {
+    framePartView(api);
+    return;
+  }
+  if (command.type === "focusInstance") {
+    const handle = api.instances.get(command.instanceId);
+    if (handle && handle.group.visible && handle.meshes.length > 0) {
+      frameAssemblyView(api, { onlyInstanceId: command.instanceId });
+      return;
+    }
+  }
+  if (
+    command.type === "focusSelected" &&
+    selectedInstanceId !== null &&
+    !hiddenIds.has(selectedInstanceId) &&
+    api.instances.get(selectedInstanceId)?.group.visible &&
+    (api.instances.get(selectedInstanceId)?.meshes.length ?? 0) > 0
+  ) {
+    frameAssemblyView(api, { onlyInstanceId: selectedInstanceId });
+    return;
+  }
+  frameAssemblyView(api);
 }
 
 /**
@@ -1091,6 +1243,7 @@ function syncAssemblyInstances(
   assembly: Assembly,
   parts: Part[],
   selectedInstanceId: string | null,
+  hiddenIds: ReadonlySet<string>,
   geometryByPart: Map<string, PartGeometryView>,
   glbCache: Map<string, CachedGlb>,
 ): void {
@@ -1121,12 +1274,13 @@ function syncAssemblyInstances(
     if (instance.id !== api.draggingInstanceId) {
       applyInstanceTransform(handle.group, instance.transform);
     }
+    handle.group.visible = !hiddenIds.has(instance.id);
     frameKeyParts.push(
       `${instance.id}:${instance.partId}:${partName ?? ""}:${handle.appearanceKey}`,
     );
   }
 
-  updateSelectionVisuals(api, selectedInstanceId);
+  updateSelectionVisuals(api, selectedInstanceId, hiddenIds);
 
   const frameKey = frameKeyParts.join("\u0001");
   if (api.frameKey !== frameKey) {
@@ -1151,7 +1305,7 @@ function updateGizmoAttachment(
       ? api.instances.get(selectedInstanceId)
       : undefined;
   // Picking suppresses the gizmo so its handles cannot steal anchor clicks.
-  if (assembly === null || !handle || !movable || busy || picking) {
+  if (assembly === null || !handle || !handle.group.visible || !movable || busy || picking) {
     transform.enabled = false;
     if (transform.object) {
       transform.detach();
@@ -1188,6 +1342,7 @@ function syncAnchorMarkers(
   parts: Part[],
   kind: ConstraintKind | null,
   selectedA: PickedAnchor | null,
+  hiddenIds: ReadonlySet<string>,
 ): void {
   clearAnchorMarkers(api);
   if (!assembly || !kind) {
@@ -1196,7 +1351,9 @@ function syncAnchorMarkers(
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const groups = new Map<string, THREE.Object3D>();
   for (const [instanceId, handle] of api.instances) {
-    groups.set(instanceId, handle.group);
+    if (!hiddenIds.has(instanceId) && handle.group.visible) {
+      groups.set(instanceId, handle.group);
+    }
   }
   const anchors = resolvePickAnchors(assembly, partsById, kind, groups);
   const up = new THREE.Vector3(0, 0, 1);
@@ -1299,11 +1456,14 @@ export default function Viewport({
   parts,
   geometries,
   selectedInstanceId,
+  hiddenInstanceIds,
   busy,
+  viewportControllerRef,
   constraintPick,
   onPickAnchor,
   onCancelConstraintPick,
   onSelectInstance,
+  onHiddenInstanceIdsChange,
   onCommitTransform,
   settings,
   tone,
@@ -1312,26 +1472,71 @@ export default function Viewport({
   const [webglError, setWebglError] = useState<string | null>(null);
   const [gizmoError, setGizmoError] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [sceneMenu, setSceneMenu] = useState<SceneMenuState | null>(null);
 
   const apiRef = useRef<SceneApi | null>(null);
 
   const isAssembly = item.kind === "assembly";
   const activeAssembly = isAssembly ? assembly : null;
+  const hiddenSet = useMemo(() => new Set(hiddenInstanceIds), [hiddenInstanceIds]);
+  const visibleInstanceCount =
+    activeAssembly === null
+      ? 0
+      : activeAssembly.instances.filter((instance) => !hiddenSet.has(instance.id)).length;
+  const hiddenInstanceCount =
+    activeAssembly === null ? 0 : activeAssembly.instances.length - visibleInstanceCount;
   const picking = isAssembly && constraintPick !== null;
   const selectedInstance =
     activeAssembly?.instances.find((instance) => instance.id === selectedInstanceId) ??
     null;
+  const selectedVisible =
+    selectedInstance !== null && !hiddenSet.has(selectedInstance.id);
   const selectedDriven =
     activeAssembly !== null &&
     selectedInstance !== null &&
+    selectedVisible &&
     isInstanceDriven(activeAssembly, selectedInstance);
-  const selectedMovable = selectedInstance !== null && !selectedDriven;
+  const selectedMovable = selectedInstance !== null && selectedVisible && !selectedDriven;
+
+  const hideInstance = (instanceId: string) => {
+    if (!hiddenSet.has(instanceId)) {
+      onHiddenInstanceIdsChange([
+        ...hiddenInstanceIds.filter((entry) => entry !== instanceId),
+        instanceId,
+      ]);
+    }
+  };
+
+  const showInstance = (instanceId: string) => {
+    onHiddenInstanceIdsChange(
+      hiddenInstanceIds.filter((entry) => entry !== instanceId),
+    );
+  };
+
+  const showAllInstances = () => {
+    onHiddenInstanceIdsChange([]);
+  };
+
+  const isolateInstance = (instanceId: string) => {
+    if (activeAssembly !== null) {
+      onHiddenInstanceIdsChange(
+        activeAssembly.instances
+          .filter((instance) => instance.id !== instanceId)
+          .map((instance) => instance.id),
+      );
+    }
+    viewportControllerRef.current?.execute({
+      type: "focusInstance",
+      instanceId,
+    });
+  };
 
   // Latest React values for the long-lived Three.js handlers / loop.
   const viewRef = useRef({
     assembly,
     parts,
     selectedInstanceId,
+    hiddenInstanceIds,
     selectedMovable,
     busy,
     constraintPick,
@@ -1344,6 +1549,7 @@ export default function Viewport({
     assembly,
     parts,
     selectedInstanceId,
+    hiddenInstanceIds,
     selectedMovable,
     busy,
     constraintPick,
@@ -1475,6 +1681,19 @@ export default function Viewport({
     rimLight.position.set(-6, 4.5, -5);
     scene.add(rimLight);
 
+    // A soft fill from below keeps undersides readable after the orbit is
+    // allowed below the ground plane (Z-up for assemblies, Y-up for parts).
+    const fillLight = new THREE.DirectionalLight(
+      palette.keyColor,
+      palette.keyIntensity * 0.55,
+    );
+    fillLight.position.set(
+      2,
+      isAssemblyScene ? -5 : -6,
+      isAssemblyScene ? -6 : 3,
+    );
+    scene.add(fillLight);
+
     const root = new THREE.Group();
     scene.add(root);
 
@@ -1506,11 +1725,17 @@ export default function Viewport({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.enablePan = false;
+    controls.enablePan = true;
+    controls.zoomToCursor = true;
     controls.rotateSpeed = 0.72;
     controls.zoomSpeed = 0.8;
-    controls.minPolarAngle = 0.18;
-    controls.maxPolarAngle = Math.PI / 2 - 0.035;
+    controls.minPolarAngle = 0.02;
+    controls.maxPolarAngle = Math.PI - 0.02;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: null,
+    };
     controls.autoRotateSpeed = 0.65;
 
     controls.autoRotate =
@@ -1542,6 +1767,7 @@ export default function Viewport({
       hemisphere,
       keyLight,
       rimLight,
+      fillLight,
       placeholderGroup: null,
       placeholderPreview: null,
       partReal: null,
@@ -1685,17 +1911,23 @@ export default function Viewport({
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const state = viewRef.current;
-      const pick = state.constraintPick;
-      if (pick && state.assembly) {
-        const pickable: THREE.Mesh[] = [];
-        for (const handle of api.instances.values()) {
+      const pickable: THREE.Object3D[] = [];
+      for (const handle of api.instances.values()) {
+        if (handle.group.visible) {
           pickable.push(...handle.meshes);
         }
-        const meshHits = raycaster.intersectObjects(pickable, false);
+      }
+      const pick = state.constraintPick;
+      if (pick && state.assembly) {
+        const meshHits = raycaster.intersectObjects(pickable, false) as THREE.Intersection<
+          THREE.Object3D
+        >[];
         const partsById = new Map(state.parts.map((part) => [part.id, part]));
         const groups = new Map<string, THREE.Object3D>();
         for (const [instanceId, handle] of api.instances) {
-          groups.set(instanceId, handle.group);
+          if (handle.group.visible) {
+            groups.set(instanceId, handle.group);
+          }
         }
         const anchors = resolvePickAnchors(state.assembly, partsById, pick.kind, groups);
         let chosen: PickedAnchor | null = null;
@@ -1735,10 +1967,6 @@ export default function Viewport({
         state.onPickAnchor(chosen);
         return;
       }
-      const pickable: THREE.Object3D[] = [];
-      for (const handle of api.instances.values()) {
-        pickable.push(...handle.meshes);
-      }
       if (pickable.length === 0) {
         viewRef.current.onSelectInstance(null);
         return;
@@ -1754,8 +1982,41 @@ export default function Viewport({
       }
     };
 
+    const handleContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      const state = viewRef.current;
+      if (state.constraintPick !== null) {
+        return;
+      }
+      let hitId: string | null = null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const pickable: THREE.Object3D[] = [];
+        for (const handle of api.instances.values()) {
+          if (handle.group.visible) {
+            pickable.push(...handle.meshes);
+          }
+        }
+        const hits = raycaster.intersectObjects(pickable, false);
+        if (hits.length > 0) {
+          const candidate = hits[0].object.userData.instanceId;
+          if (typeof candidate === "string" && api.instances.has(candidate)) {
+            hitId = candidate;
+          }
+        }
+      }
+      if (hitId !== null) {
+        state.onSelectInstance(hitId);
+      }
+      setSceneMenu({ x: event.clientX, y: event.clientY, instanceId: hitId });
+    };
+
     canvas.addEventListener("pointerdown", handlePointerDown);
     canvas.addEventListener("pointerup", handlePointerUp);
+    canvas.addEventListener("contextmenu", handleContextMenu);
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && viewRef.current.constraintPick !== null) {
         event.preventDefault();
@@ -1805,6 +2066,7 @@ export default function Viewport({
           current.assembly,
           current.parts,
           current.selectedInstanceId,
+          new Set(current.hiddenInstanceIds),
           geometryByPartRef.current,
           glbCacheRef.current,
         );
@@ -1830,6 +2092,12 @@ export default function Viewport({
       }
       lastTime = time;
       controls.update();
+      // A ground grid seen from below would draw across the underside of the
+      // model. Keep the view clean by only showing it from the upper half-space.
+      const gridAboveGround = api.isAssembly
+        ? camera.position.z >= 0
+        : camera.position.y >= 0;
+      api.grid.visible = settingsRef.current.showGrid && gridAboveGround;
       renderer.render(scene, camera);
     });
 
@@ -1839,6 +2107,7 @@ export default function Viewport({
       canvas.removeEventListener("webglcontextlost", handleContextLost, false);
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointerup", handlePointerUp);
+      canvas.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
       transform.removeEventListener("dragging-changed", handleDraggingChanged);
       transform.removeEventListener("objectChange", handleObjectChange);
@@ -1877,6 +2146,31 @@ export default function Viewport({
     // instances, selection and settings are synced in place by later effects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.kind, item.id, item.name]);
+
+  // 1b. Publish the imperative camera controller for ribbon buttons, global
+  //     shortcuts and context menus. The controller dies with this viewport.
+  useEffect(() => {
+    const controller: ViewportController = {
+      execute(command) {
+        const api = apiRef.current;
+        if (!api) {
+          return;
+        }
+        executeViewCommand(
+          api,
+          command,
+          viewRef.current.selectedInstanceId,
+          new Set(viewRef.current.hiddenInstanceIds),
+        );
+      },
+    };
+    viewportControllerRef.current = controller;
+    return () => {
+      if (viewportControllerRef.current === controller) {
+        viewportControllerRef.current = null;
+      }
+    };
+  }, [viewportControllerRef]);
 
   // 2. Read/cache the GLBs needed by the shown target. One request per part;
   //    stale responses (part changed, geometry replaced, unmount) are ignored
@@ -2002,6 +2296,7 @@ export default function Viewport({
           assembly,
           parts,
           selectedInstanceId,
+          hiddenSet,
           geometryByPart,
           glbCacheRef.current,
         );
@@ -2018,7 +2313,7 @@ export default function Viewport({
     // `glbStates` changes when a load settles, which is what attaches the
     // freshly cached GLB; geometryByPart changes when snapshots add/remove one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.kind, item.id, item.name, assembly, parts, geometryByPart, glbStates]);
+  }, [item.kind, item.id, item.name, assembly, parts, hiddenSet, geometryByPart, glbStates]);
 
   // 4. Display toggles update the existing scene without rebuilding it.
   useEffect(() => {
@@ -2064,6 +2359,8 @@ export default function Viewport({
     api.keyLight.intensity = palette.keyIntensity;
     api.rimLight.color.set(palette.rimColor);
     api.rimLight.intensity = palette.rimIntensity;
+    api.fillLight.color.set(palette.keyColor);
+    api.fillLight.intensity = palette.keyIntensity * 0.55;
 
     api.scene.remove(api.grid);
     disposeObject(api.grid);
@@ -2118,7 +2415,11 @@ export default function Viewport({
     if (!api) {
       return;
     }
-    updateSelectionVisuals(api, isAssembly ? selectedInstanceId : null);
+    updateSelectionVisuals(
+      api,
+      isAssembly ? selectedInstanceId : null,
+      isAssembly ? hiddenSet : EMPTY_HIDDEN_SET,
+    );
     updateGizmoAttachment(
       api,
       isAssembly ? assembly : null,
@@ -2134,6 +2435,7 @@ export default function Viewport({
       parts,
       picking && constraintPick ? constraintPick.kind : null,
       picking && constraintPick ? (constraintPick.a ?? null) : null,
+      isAssembly ? hiddenSet : EMPTY_HIDDEN_SET,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -2145,6 +2447,7 @@ export default function Viewport({
     glbStates,
     tone,
     selectedInstanceId,
+    hiddenSet,
     selectedMovable,
     busy,
     gizmoMode,
@@ -2156,6 +2459,12 @@ export default function Viewport({
   useEffect(() => {
     setGizmoError(null);
   }, [item.id, selectedInstanceId]);
+
+  useEffect(() => {
+    if (picking) {
+      setSceneMenu(null);
+    }
+  }, [picking]);
 
   // --------------------------------------------------------------- view overlay
 
@@ -2185,6 +2494,9 @@ export default function Viewport({
     summary = "暂无实例";
   } else {
     summary = `${activeAssembly.instances.length} 个实例`;
+    if (hiddenInstanceCount > 0) {
+      summary += ` · 隐藏 ${hiddenInstanceCount} 个`;
+    }
     if (activeAssembly.constraints.length > 0) {
       summary += ` · ${activeAssembly.constraints.length} 个约束`;
     }
@@ -2260,6 +2572,9 @@ export default function Viewport({
       bits.push(`加载中 ×${pendingInstanceCount}`);
     }
     bits.push(`${activeAssembly.instances.length} 实例`);
+    if (hiddenInstanceCount > 0) {
+      bits.push(`隐藏 ${hiddenInstanceCount}`);
+    }
     if (activeAssembly.constraints.length > 0) {
       bits.push(`${activeAssembly.constraints.length} 约束`);
     }
@@ -2274,13 +2589,30 @@ export default function Viewport({
       ? undefined
       : !isAssembly
         ? singleGeometry === null
-          ? `占位三维预览：${item.name}，未生成几何。可拖动旋转、滚轮缩放。`
+          ? `占位三维预览：${item.name}，未生成几何。可拖动旋转、Shift+拖动平移、滚轮缩放，右键打开视图菜单。`
           : singleLoaded
-            ? `Sculta 真实三维几何：${item.name}，${singleGeometry.triangles} 个三角面，尺寸 ${describeGeometrySize(singleGeometry)}。可拖动旋转、滚轮缩放。`
+            ? `Sculta 真实三维几何：${item.name}，${singleGeometry.triangles} 个三角面，尺寸 ${describeGeometrySize(singleGeometry)}。可拖动旋转、Shift+拖动平移、滚轮缩放，右键打开视图菜单。`
             : singleError !== null
               ? `零件 ${item.name} 的 Sculta 真实几何加载失败：${singleError}`
               : `正在加载零件 ${item.name} 的 Sculta 真实几何。`
-        : `三维装配预览：${item.name}，${summary}${realInstanceCount > 0 ? `，其中 ${realInstanceCount} 个实例显示 Sculta 真实几何` : ""}${placeholderInstanceCount > 0 ? `，${placeholderInstanceCount} 个占位实例` : ""}。点击实例可选择，拖动旋转、滚轮缩放。`;
+        : `三维装配预览：${item.name}，${summary}${realInstanceCount > 0 ? `，其中 ${realInstanceCount} 个实例显示 Sculta 真实几何` : ""}${placeholderInstanceCount > 0 ? `，${placeholderInstanceCount} 个占位实例` : ""}。点击实例可选择，拖动旋转、Shift+拖动平移、滚轮缩放，右键打开实例或视图菜单。`;
+
+  const sceneMenuInstance =
+    sceneMenu?.instanceId && activeAssembly !== null
+      ? (activeAssembly.instances.find(
+          (instance) => instance.id === sceneMenu.instanceId,
+        ) ?? null)
+      : null;
+  const sceneMenuTitle =
+    sceneMenuInstance === null
+      ? item.name
+      : sceneMenuInstance.name.trim() === ""
+        ? sceneMenuInstance.id
+        : sceneMenuInstance.name;
+  const hideSelectedShortcut = shortcutLabel(
+    settings.shortcutOverrides,
+    "hideSelected",
+  );
 
   return (
     <div className={`viewport${picking ? " viewport--picking" : ""}`} data-tone={tone}>
@@ -2295,6 +2627,26 @@ export default function Viewport({
       <div className="viewport-caption" aria-hidden="true">
         <span className="viewport-caption-name">{item.name}</span>
         <span className="viewport-caption-sub">{captionSub}</span>
+      </div>
+
+      {isAssembly && hiddenInstanceCount > 0 && !picking ? (
+        <div className="viewport-hidden-indicator" role="status">
+          <EyeOffIcon aria-hidden="true" />
+          <span>已隐藏 {hiddenInstanceCount} 个</span>
+          <button
+            type="button"
+            className="viewport-inline-action"
+            onClick={showAllInstances}
+          >
+            全部显示
+          </button>
+        </div>
+      ) : null}
+
+      <div className="viewport-controls-hint" aria-hidden="true">
+        {picking
+          ? "点击锚点完成选择 · Esc 取消"
+          : "左键旋转 · Shift+左键平移 · 滚轮缩放 · 右键菜单"}
       </div>
 
       {webglError !== null ? (
@@ -2354,34 +2706,65 @@ export default function Viewport({
             </div>
           ) : null}
 
-          {isAssembly && !picking && selectedInstance !== null ? (
+          {isAssembly &&
+          activeAssembly !== null &&
+          activeAssembly.instances.length > 0 &&
+          visibleInstanceCount === 0 ? (
+            <div
+              className="viewport-empty-model viewport-empty-model--hidden"
+              role="status"
+            >
+              <strong>所有实例已隐藏</strong>
+              <span>显示全部或右键打开视图菜单，继续检查模型。</span>
+              <button
+                type="button"
+                className="secondary-button viewport-empty-action"
+                onClick={showAllInstances}
+              >
+                显示全部
+              </button>
+            </div>
+          ) : null}
+
+          {isAssembly && !picking && selectedInstance !== null && selectedVisible ? (
             <div className="viewport-selection-overlay">
-              {selectedDriven ? (
-                <div className="viewport-selection-note" role="note">
-                  {CONSTRAINED_INSTANCE_NOTE}
-                </div>
-              ) : (
-                <div className="viewport-gizmo-tools" role="group" aria-label="实例变换工具">
-                  <button
-                    type="button"
-                    className={`viewport-gizmo-mode${gizmoMode === "translate" ? " is-active" : ""}`}
-                    aria-pressed={gizmoMode === "translate"}
-                    disabled={busy}
-                    onClick={() => setGizmoMode("translate")}
-                  >
-                    移动
-                  </button>
-                  <button
-                    type="button"
-                    className={`viewport-gizmo-mode${gizmoMode === "rotate" ? " is-active" : ""}`}
-                    aria-pressed={gizmoMode === "rotate"}
-                    disabled={busy}
-                    onClick={() => setGizmoMode("rotate")}
-                  >
-                    旋转
-                  </button>
-                </div>
-              )}
+              <div className="viewport-selection-toolbar">
+                {selectedDriven ? (
+                  <div className="viewport-selection-note" role="note">
+                    {CONSTRAINED_INSTANCE_NOTE}
+                  </div>
+                ) : (
+                  <div className="viewport-gizmo-tools" role="group" aria-label="实例变换工具">
+                    <button
+                      type="button"
+                      className={`viewport-gizmo-mode${gizmoMode === "translate" ? " is-active" : ""}`}
+                      aria-pressed={gizmoMode === "translate"}
+                      disabled={busy}
+                      onClick={() => setGizmoMode("translate")}
+                    >
+                      移动
+                    </button>
+                    <button
+                      type="button"
+                      className={`viewport-gizmo-mode${gizmoMode === "rotate" ? " is-active" : ""}`}
+                      aria-pressed={gizmoMode === "rotate"}
+                      disabled={busy}
+                      onClick={() => setGizmoMode("rotate")}
+                    >
+                      旋转
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="viewport-hide-button"
+                  title={`隐藏选中实例（${hideSelectedShortcut}）`}
+                  onClick={() => hideInstance(selectedInstance.id)}
+                >
+                  <EyeOffIcon aria-hidden="true" />
+                  <span>隐藏</span>
+                </button>
+              </div>
               {gizmoError !== null ? (
                 <div className="viewport-gizmo-error" role="alert">
                   <AlertIcon aria-hidden="true" />
@@ -2393,6 +2776,54 @@ export default function Viewport({
 
         </>
       )}
+
+      {sceneMenu !== null ? (
+        <SceneContextMenu
+          x={sceneMenu.x}
+          y={sceneMenu.y}
+          title={sceneMenuTitle}
+          instance={
+            sceneMenuInstance === null
+              ? null
+              : {
+                  name: sceneMenuTitle,
+                  hidden: hiddenSet.has(sceneMenuInstance.id),
+                }
+          }
+          visibleInstanceCount={visibleInstanceCount}
+          hiddenCount={hiddenInstanceCount}
+          shortcutOverrides={settings.shortcutOverrides}
+          onClose={() => setSceneMenu(null)}
+          onHideInstance={
+            sceneMenuInstance === null
+              ? undefined
+              : () => hideInstance(sceneMenuInstance.id)
+          }
+          onShowInstance={
+            sceneMenuInstance === null
+              ? undefined
+              : () => showInstance(sceneMenuInstance.id)
+          }
+          onIsolateInstance={
+            sceneMenuInstance === null
+              ? undefined
+              : () => isolateInstance(sceneMenuInstance.id)
+          }
+          onFocusInstance={
+            sceneMenuInstance === null
+              ? undefined
+              : () =>
+                  viewportControllerRef.current?.execute({
+                    type: "focusInstance",
+                    instanceId: sceneMenuInstance.id,
+                  })
+          }
+          onShowAllHidden={showAllInstances}
+          onViewCommand={(command) => {
+            viewportControllerRef.current?.execute(command);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

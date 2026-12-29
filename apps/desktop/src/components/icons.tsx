@@ -264,6 +264,81 @@ export function RotateIcon(props: IconProps) {
   );
 }
 
+export function EyeIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M2.8 12s3.4-6.2 9.2-6.2 9.2 6.2 9.2 6.2-3.4 6.2-9.2 6.2S2.8 12 2.8 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </StrokeIcon>
+  );
+}
+
+export function EyeOffIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M4.2 4.2 19.8 19.8" />
+      <path d="M9.7 6.2c.7-.2 1.5-.4 2.3-.4 5.8 0 9.2 6.2 9.2 6.2a16 16 0 0 1-2.5 3.2M6.4 7.7A16.5 16.5 0 0 0 2.8 12s3.4 6.2 9.2 6.2c1.1 0 2.1-.2 3-.6" />
+      <path d="M10.1 10.1a2.8 2.8 0 0 0 3.8 3.8" />
+    </StrokeIcon>
+  );
+}
+
+export function FitViewIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+      <rect x="9" y="9" width="6" height="6" rx="1" />
+    </StrokeIcon>
+  );
+}
+
+export function FocusSelectedIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <circle cx="12" cy="12" r="3.8" />
+      <path d="M12 3v4M12 17v4M3 12h4M17 12h4" />
+      <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+export function IsoViewIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z" />
+      <path d="M4 7.6 12 12l8-4.4M12 12v8.8" />
+    </StrokeIcon>
+  );
+}
+
+export function TopViewIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z" />
+      <path
+        d="M4 7.6 12 12l8-4.4L12 3.2 4 7.6Z"
+        fill="currentColor"
+        fillOpacity=".28"
+      />
+      <path d="M12 12v8.8" />
+    </StrokeIcon>
+  );
+}
+
+export function BottomViewIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z" />
+      <path d="M4 7.6 12 12l8-4.4" />
+      <path
+        d="M4 16.4 12 12l8 4.4-8 4.4-8-4.4Z"
+        fill="currentColor"
+        fillOpacity=".28"
+      />
+    </StrokeIcon>
+  );
+}
+
 export function PanelLeftIcon(props: IconProps) {
   return (
     <StrokeIcon {...props}>

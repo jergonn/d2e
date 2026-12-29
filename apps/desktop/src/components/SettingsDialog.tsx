@@ -301,7 +301,7 @@ function EditorPane({
       }
       const accelerator = acceleratorFromEvent(event);
       if (accelerator === null) {
-        setRecordError("请按下包含 Ctrl / Alt 的组合键，或 F1–F12 功能键。");
+        setRecordError("请按下包含 Ctrl / Alt 的组合键，或 F1–F12 / Home 键。");
         return;
       }
       const next = setShortcutOverride(overrides, recordingId, accelerator);

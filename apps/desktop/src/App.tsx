@@ -46,6 +46,7 @@ import {
   saveSettings,
   type AppSettings,
 } from "./lib/settings";
+import type { ViewportControllerRef } from "./lib/viewControl";
 import type {
   AppSnapshot,
   DshStatus,
@@ -74,6 +75,7 @@ import type { ConstraintKind } from "./lib/types";
 
 /** How often the desktop UI checks for a fresh DSH plugin heartbeat. */
 const DSH_STATUS_POLL_MS = 2000;
+const EMPTY_HIDDEN_INSTANCES: readonly string[] = [];
 
 /** Compact "last seen" text for the DSH heartbeat tooltip. */
 function formatDshLastSeen(lastSeenAgoMs: number | null): string {
@@ -181,8 +183,15 @@ export default function App() {
   // Manual assembly UI state. The selected instance is not persisted; it is
   // cleared whenever its tab/project closes or the instance leaves the snapshot.
   const [instanceSelection, setInstanceSelection] = useState<InstanceSelection | null>(null);
+  // Hidden instances are a view-only overlay per editor tab. They are never
+  // written to the assembly snapshot, so exports and solver state are untouched.
+  const [hiddenInstancesByTab, setHiddenInstancesByTab] = useState<
+    Record<string, string[]>
+  >({});
   const [assemblyBusy, setAssemblyBusy] = useState(false);
   const assemblyBusyRef = useRef(false);
+  const viewportControllerRef = useRef<ViewportControllerRef["current"]>(null);
+  const selectedInstanceRef = useRef<string | null>(null);
   // Draft for the top toolbar's click-on-model constraint workflow. Scoped to
   // one assembly tab and cleared whenever the active tab/project changes.
   const [constraintDraft, setConstraintDraft] = useState<ConstraintDraftState | null>(null);
@@ -374,6 +383,60 @@ export default function App() {
     });
   }, [snapshot, activeTabId, tabs]);
 
+  // Drop hidden ids for closed tabs, removed instances and projects that are
+  // no longer active. Hidden state is deliberately local to this session.
+  useEffect(() => {
+    setHiddenInstancesByTab((current) => {
+      if (snapshot === null) {
+        return current;
+      }
+      const project = snapshot.projects.find(
+        (entry) => entry.id === snapshot.activeProjectId,
+      );
+      if (!project) {
+        return Object.keys(current).length === 0 ? current : {};
+      }
+      let changed = false;
+      const next: Record<string, string[]> = {};
+      for (const [tabId, hiddenIds] of Object.entries(current)) {
+        const tab = tabs.find((entry) => entry.id === tabId);
+        if (
+          !tab ||
+          tab.projectId !== project.id ||
+          tab.kind !== "assembly"
+        ) {
+          changed = true;
+          continue;
+        }
+        const assembly = project.assemblies.find((entry) => entry.id === tab.itemId);
+        if (!assembly) {
+          changed = true;
+          continue;
+        }
+        const liveIds = new Set(assembly.instances.map((instance) => instance.id));
+        const filtered = hiddenIds.filter((instanceId) => liveIds.has(instanceId));
+        if (filtered.length !== hiddenIds.length) {
+          changed = true;
+        }
+        if (filtered.length > 0) {
+          next[tabId] = filtered;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [snapshot, tabs]);
+
+  // A hidden instance cannot remain the active selection or keep its gizmo.
+  useEffect(() => {
+    setInstanceSelection((current) => {
+      if (current === null) {
+        return current;
+      }
+      const hiddenIds = hiddenInstancesByTab[current.tabId];
+      return hiddenIds?.includes(current.instanceId) ? null : current;
+    });
+  }, [hiddenInstancesByTab]);
+
   // ------------------------------------------------------ manual assembly actions
 
   /**
@@ -421,6 +484,32 @@ export default function App() {
         return;
       }
       setInstanceSelection({ tabId: activeTabId, instanceId });
+    },
+    [activeTabId],
+  );
+
+  const updateActiveHiddenInstances = useCallback(
+    (hiddenIds: string[]) => {
+      if (activeTabId === null) {
+        return;
+      }
+      const unique = Array.from(new Set(hiddenIds));
+      setHiddenInstancesByTab((current) => {
+        const previous = current[activeTabId] ?? EMPTY_HIDDEN_INSTANCES;
+        if (
+          previous.length === unique.length &&
+          previous.every((instanceId, index) => instanceId === unique[index])
+        ) {
+          return current;
+        }
+        const next = { ...current };
+        if (unique.length === 0) {
+          delete next[activeTabId];
+        } else {
+          next[activeTabId] = unique;
+        }
+        return next;
+      });
     },
     [activeTabId],
   );
@@ -1288,6 +1377,38 @@ export default function App() {
           setOpenMenu(null);
           handleSelectToolByIndex(3);
           break;
+        case "hideSelected": {
+          setOpenMenu(null);
+          const instanceId = selectedInstanceRef.current;
+          if (instanceId === null || activeTabId === null) {
+            break;
+          }
+          const hiddenIds =
+            hiddenInstancesByTab[activeTabId] ?? EMPTY_HIDDEN_INSTANCES;
+          if (!hiddenIds.includes(instanceId)) {
+            updateActiveHiddenInstances([...hiddenIds, instanceId]);
+          }
+          break;
+        }
+        case "showHidden":
+          setOpenMenu(null);
+          updateActiveHiddenInstances([]);
+          break;
+        case "viewFit":
+          setOpenMenu(null);
+          viewportControllerRef.current?.execute({ type: "fitAll" });
+          break;
+        case "viewFocusSelected":
+          setOpenMenu(null);
+          viewportControllerRef.current?.execute({ type: "focusSelected" });
+          break;
+        case "viewIsometric":
+          setOpenMenu(null);
+          viewportControllerRef.current?.execute({
+            type: "preset",
+            preset: "isometric",
+          });
+          break;
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -1308,6 +1429,9 @@ export default function App() {
     handleOpenProject,
     closeActiveTab,
     handleSelectToolByIndex,
+    activeTabId,
+    hiddenInstancesByTab,
+    updateActiveHiddenInstances,
   ]);
 
   const retryBootstrap = () => {
@@ -1383,6 +1507,11 @@ export default function App() {
     activeAssembly.instances.some((instance) => instance.id === instanceSelection.instanceId)
       ? instanceSelection.instanceId
       : null;
+  const activeHiddenInstanceIds =
+    activeTab !== null && activeAssembly !== null
+      ? (hiddenInstancesByTab[activeTab.id] ?? EMPTY_HIDDEN_INSTANCES)
+      : EMPTY_HIDDEN_INSTANCES;
+  selectedInstanceRef.current = selectedInstanceId;
 
   const openTabViews: OpenTabView[] = tabs.map((tab) => {
     if (activeProject && tab.projectId === activeProject.id) {
@@ -1505,7 +1634,9 @@ export default function App() {
           activeTabId={activeTabId}
           activeItem={activeItem}
           selectedInstanceId={selectedInstanceId}
+          hiddenInstanceIds={activeHiddenInstanceIds}
           assemblyBusy={assemblyBusy}
+          viewportControllerRef={viewportControllerRef}
           settings={effectiveSettings}
           tone={resolvedTheme}
           tool={rightTool}
@@ -1516,6 +1647,7 @@ export default function App() {
           onActivateTab={handleActivateTab}
           onCloseTab={closeTab}
           onSelectInstance={selectInstance}
+          onHiddenInstanceIdsChange={updateActiveHiddenInstances}
           onCommitTransform={commitInstanceTransform}
           runAssemblyMutation={runAssemblyMutation}
           constraintPick={constraintPickOnTab}

@@ -2,6 +2,7 @@ import { lazy, Suspense, useRef, type KeyboardEvent as ReactKeyboardEvent } from
 import type { ConstraintPickState, PickedAnchor } from "../lib/anchorPick";
 import type { AppSettings } from "../lib/settings";
 import type { Part, PartGeometryView } from "../lib/types";
+import type { ViewportControllerRef } from "../lib/viewControl";
 import type {
   CommitInstanceTransform,
   OpenTabView,
@@ -22,7 +23,9 @@ interface EditorAreaProps {
   parts: Part[];
   geometries: PartGeometryView[];
   selectedInstanceId: string | null;
+  hiddenInstanceIds: readonly string[];
   assemblyBusy: boolean;
+  viewportControllerRef: ViewportControllerRef;
   constraintPick: ConstraintPickState | null;
   settings: AppSettings;
   tone: "dark" | "light";
@@ -31,6 +34,7 @@ interface EditorAreaProps {
   onPickAnchor: (pick: PickedAnchor) => void;
   onCancelConstraintPick: () => void;
   onSelectInstance: (instanceId: string | null) => void;
+  onHiddenInstanceIdsChange: (hiddenIds: string[]) => void;
   onCommitTransform: CommitInstanceTransform;
 }
 
@@ -45,7 +49,9 @@ export default function EditorArea({
   parts,
   geometries,
   selectedInstanceId,
+  hiddenInstanceIds,
   assemblyBusy,
+  viewportControllerRef,
   constraintPick,
   settings,
   tone,
@@ -54,6 +60,7 @@ export default function EditorArea({
   onPickAnchor,
   onCancelConstraintPick,
   onSelectInstance,
+  onHiddenInstanceIdsChange,
   onCommitTransform,
 }: EditorAreaProps) {
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -184,11 +191,14 @@ export default function EditorArea({
                 parts={parts}
                 geometries={geometries}
                 selectedInstanceId={selectedInstanceId}
+                hiddenInstanceIds={hiddenInstanceIds}
                 busy={assemblyBusy}
+                viewportControllerRef={viewportControllerRef}
                 constraintPick={constraintPick}
                 onPickAnchor={onPickAnchor}
                 onCancelConstraintPick={onCancelConstraintPick}
                 onSelectInstance={onSelectInstance}
+                onHiddenInstanceIdsChange={onHiddenInstanceIdsChange}
                 onCommitTransform={onCommitTransform}
                 settings={settings}
                 tone={tone}

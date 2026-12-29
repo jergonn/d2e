@@ -15,6 +15,11 @@ export type ShortcutActionId =
   | "toolModel"
   | "toolAssembly"
   | "toolPlugins"
+  | "hideSelected"
+  | "showHidden"
+  | "viewFit"
+  | "viewFocusSelected"
+  | "viewIsometric"
   | "settings";
 
 export type ShortcutOverrides = Partial<Record<ShortcutActionId, string>>;
@@ -40,6 +45,36 @@ export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   { id: "toolModel", label: "建模面板", description: "切换到右侧建模面板", defaultBinding: "Ctrl+2" },
   { id: "toolAssembly", label: "装配面板", description: "切换到右侧装配面板", defaultBinding: "Ctrl+3" },
   { id: "toolPlugins", label: "插件面板", description: "切换到右侧插件面板", defaultBinding: "Ctrl+4" },
+  {
+    id: "hideSelected",
+    label: "隐藏选中零件",
+    description: "隐藏当前选中的装配实例，不修改装配数据（参考 UG 的 Ctrl+B 隐藏）",
+    defaultBinding: "Ctrl+B",
+  },
+  {
+    id: "showHidden",
+    label: "显示全部隐藏零件",
+    description: "重新显示当前装配体中所有隐藏实例（参考 UG 的显示/隐藏习惯）",
+    defaultBinding: "Ctrl+Shift+B",
+  },
+  {
+    id: "viewFit",
+    label: "居中并适配窗口",
+    description: "保持当前观察方向，将全部可见模型居中并适配到视口（Home）",
+    defaultBinding: "Home",
+  },
+  {
+    id: "viewFocusSelected",
+    label: "居中到选中零件",
+    description: "将当前选中的装配实例居中显示；未选中时适配全部可见模型",
+    defaultBinding: "Ctrl+Shift+F",
+  },
+  {
+    id: "viewIsometric",
+    label: "等轴测视图",
+    description: "恢复等轴测观察方向并适配可见模型（参考 UG 的 F8 定向）",
+    defaultBinding: "F8",
+  },
   { id: "settings", label: "打开设置", description: "打开设置对话框（在文本框中也可用）", defaultBinding: "Ctrl+," },
 ];
 
@@ -75,6 +110,9 @@ export function normalizeKeyName(key: string): string | null {
   if (/^f([1-9]|1[0-2])$/.test(lower)) {
     return lower.toUpperCase();
   }
+  if (key === "Home") {
+    return "Home";
+  }
   if (key in PUNCTUATION_KEYS) {
     return PUNCTUATION_KEYS[key];
   }
@@ -107,14 +145,15 @@ export function acceleratorFromEvent(event: {
   if (event.shiftKey) {
     modifiers.push("Shift");
   }
-  // Plain typing keys would steal normal input; require a modifier unless it is a function key.
-  if (modifiers.length === 0 && !/^F([1-9]|1[0-2])$/.test(base)) {
+  // Plain typing keys would steal normal input; require a modifier unless it
+  // is a function key or the standalone Home view shortcut.
+  if (modifiers.length === 0 && !/^(?:F(?:[1-9]|1[0-2])|Home)$/.test(base)) {
     return null;
   }
   return [...modifiers, base].join("+");
 }
 
-const CANONICAL_LABEL = /^(?:(?:Ctrl|Alt|Shift)\+)*(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|[,./;'\[\]\\\-=`])$/;
+const CANONICAL_LABEL = /^(?:(?:Ctrl|Alt|Shift)\+)*(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Home|Space|[,./;'\[\]\\\-=`])$/;
 
 /** Validate a canonical accelerator string (as stored in settings). */
 export function isValidBinding(binding: string): boolean {
@@ -135,7 +174,7 @@ export function isValidBinding(binding: string): boolean {
     }
     lastIndex = index;
   }
-  return hasModifier || /^F([1-9]|1[0-2])$/.test(base);
+  return hasModifier || /^(?:F(?:[1-9]|1[0-2])|Home)$/.test(base);
 }
 
 /** Effective accelerator for an action, falling back to its default. */

@@ -1734,7 +1734,7 @@ export default function Viewport({
     controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: null,
+      RIGHT: THREE.MOUSE.PAN,
     };
     controls.autoRotateSpeed = 0.65;
 
@@ -1876,13 +1876,26 @@ export default function Viewport({
     let downY = 0;
     let downActive = false;
     let downOnGizmo = false;
+    // A right-button drag pans the camera; only a right-button click with no
+    // meaningful travel opens the context menu on the following contextmenu.
+    let rightDownX: number | null = null;
+    let rightDownY: number | null = null;
 
     const canvas = renderer.domElement;
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.button !== 0) {
+        if (event.button === 2) {
+          rightDownX = event.clientX;
+          rightDownY = event.clientY;
+        } else {
+          rightDownX = null;
+          rightDownY = null;
+        }
         return;
       }
+      rightDownX = null;
+      rightDownY = null;
       // TransformControls' own pointerdown listener is registered earlier and
       // has already refreshed `axis`; a non-null axis means a gizmo handle.
       downActive = true;
@@ -1984,6 +1997,15 @@ export default function Viewport({
 
     const handleContextMenu = (event: MouseEvent) => {
       event.preventDefault();
+      const rightDragDistance =
+        rightDownX === null || rightDownY === null
+          ? 0
+          : Math.hypot(event.clientX - rightDownX, event.clientY - rightDownY);
+      rightDownX = null;
+      rightDownY = null;
+      if (rightDragDistance > 4) {
+        return;
+      }
       const state = viewRef.current;
       if (state.constraintPick !== null) {
         return;
@@ -2589,13 +2611,13 @@ export default function Viewport({
       ? undefined
       : !isAssembly
         ? singleGeometry === null
-          ? `占位三维预览：${item.name}，未生成几何。可拖动旋转、Shift+拖动平移、滚轮缩放，右键打开视图菜单。`
+          ? `占位三维预览：${item.name}，未生成几何。左键拖动旋转、右键拖动平移、滚轮缩放；右键单击打开视图菜单。`
           : singleLoaded
-            ? `Sculta 真实三维几何：${item.name}，${singleGeometry.triangles} 个三角面，尺寸 ${describeGeometrySize(singleGeometry)}。可拖动旋转、Shift+拖动平移、滚轮缩放，右键打开视图菜单。`
+            ? `Sculta 真实三维几何：${item.name}，${singleGeometry.triangles} 个三角面，尺寸 ${describeGeometrySize(singleGeometry)}。左键拖动旋转、右键拖动平移、滚轮缩放；右键单击打开视图菜单。`
             : singleError !== null
               ? `零件 ${item.name} 的 Sculta 真实几何加载失败：${singleError}`
               : `正在加载零件 ${item.name} 的 Sculta 真实几何。`
-        : `三维装配预览：${item.name}，${summary}${realInstanceCount > 0 ? `，其中 ${realInstanceCount} 个实例显示 Sculta 真实几何` : ""}${placeholderInstanceCount > 0 ? `，${placeholderInstanceCount} 个占位实例` : ""}。点击实例可选择，拖动旋转、Shift+拖动平移、滚轮缩放，右键打开实例或视图菜单。`;
+        : `三维装配预览：${item.name}，${summary}${realInstanceCount > 0 ? `，其中 ${realInstanceCount} 个实例显示 Sculta 真实几何` : ""}${placeholderInstanceCount > 0 ? `，${placeholderInstanceCount} 个占位实例` : ""}。点击实例可选择，左键拖动旋转、右键拖动平移、滚轮缩放；右键单击打开实例或视图菜单。`;
 
   const sceneMenuInstance =
     sceneMenu?.instanceId && activeAssembly !== null
@@ -2646,7 +2668,7 @@ export default function Viewport({
       <div className="viewport-controls-hint" aria-hidden="true">
         {picking
           ? "点击锚点完成选择 · Esc 取消"
-          : "左键旋转 · Shift+左键平移 · 滚轮缩放 · 右键菜单"}
+          : "左键旋转 · 右键拖动平移 · 滚轮缩放 · 右键单击菜单"}
       </div>
 
       {webglError !== null ? (
